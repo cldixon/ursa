@@ -38,6 +38,10 @@
 // title}) or closes (detail: null), so the host can show what it shows
 // when nothing is selected.
 //
+// With `explore: false` the view is to look at and select in (graph.js's
+// show): Esc clears the selection and never closes the pane, `/` does not
+// search, and nothing asks the engine what is not shown.
+//
 // The pane owns its markup (a <section> with its header, search box, legend,
 // list of matches not shown and stage; ids `${prefix}-pane`,
 // `${prefix}-status`, …, which graph-pane.css styles by class: the host
@@ -49,7 +53,9 @@
 //
 // The pane runs the graph commands itself, through exec(line): `.graph ...`
 // (a drawing, `.graph detail`, `.graph history`), `.find`, and the explore
-// commands (`.expand`, `.collapse`, `.hide`, `.show`, `.undo`, `.redo`).
+// commands (`.expand`, `.collapse`, `.hide`, `.show`, `.pin`, `.unpin`,
+// `.undo`, `.redo`). `.hide others` with no node named keeps the selection:
+// it is run, and kept in `replay`, with the selected nodes named.
 // Each resolves to {ok, out, err, error, replay}: `out` and `err` what the
 // engine printed, `error` the pane's own error message (or null), and
 // `replay` the command, as a log a session could be replayed from keeps it,
@@ -66,12 +72,13 @@
 // draws a tab again from what it kept with showSent({ugr, positions}, saved)
 // (no engine call), applies a proposal's delta with applyExplored(reply), and
 // hears the user's selection with the `selection(slots)` option.
+import { spoken } from "./graph-menu.js";
 import { exactMatches, setup as setupSearch } from "./graph-search.js";
 
 /** The commands exec() runs, by their first word. */
-export const PANE_COMMANDS = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".undo", ".redo"];
+export const PANE_COMMANDS = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"];
 
-const EXPLORE = new Set([".expand", ".path", ".collapse", ".hide", ".show", ".undo", ".redo"]);
+const EXPLORE = new Set([".expand", ".path", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"]);
 
 const svg = (inner) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
 const FIND_ICON = svg('<circle cx="10.5" cy="10.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14.7 14.7 19 19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>');
@@ -105,7 +112,7 @@ function markup(container, prefix) {
 }
 
 /** The graph pane in `container`, for a host: see the top of this file. */
-export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null, selection = null }) {
+export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null, selection = null, explore: exploring = true }) {
   const ui = markup(container, prefix);
   const call = (op, args = {}) => engine.call(op, args);
 
@@ -187,6 +194,7 @@ export function createPane({ container, engine, commands, status: report, focus 
    * dropped.
    */
   function countNotShown() {
+    if (!exploring) return;
     call("graph.notShown").then(
       ({ counts }) => isOpen() && view?.setNotShown(counts),
       () => {},
@@ -251,10 +259,16 @@ export function createPane({ container, engine, commands, status: report, focus 
         inspect: (args) => call("graph.inspect", args),
         inspector,
         onSelect: selection,
+        onFind: () => search.open(),
+        prefix,
+        explore: exploring,
       });
     } catch (e) {
       // Closed (Esc) before it was drawn: nothing went wrong.
       if (!isOpen()) return result();
+      // Another drawing took the pane meanwhile, and stopped this one: the
+      // pane is that drawing's now, and closing it here would close its graph.
+      if (drawing !== drawings) return failed("another graph was drawn meanwhile");
       close();
       return failed(`the graph view could not start: ${String(e?.message ?? e)}`);
     }
@@ -313,7 +327,8 @@ export function createPane({ container, engine, commands, status: report, focus 
    * reply ({delta, out, err}, as graph.explore gives it) the session sent
    * for a step run another way (a proposal applied). `theirs` says another
    * client's step it is: what it adds is marked in that client's colour.
-   * False if nothing is drawn.
+   * False if nothing is drawn, or if the change does not fit what is: then
+   * the drawing is left as it was, and the pane says so.
    */
   async function applyExplored(r, command = "", { theirs = false } = {}) {
     if (!r?.delta || !isOpen()) return false;
@@ -321,7 +336,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     try {
       (await load()).applyDelta(r.delta, { kind: "step", command, at, engine: 0, theirs });
     } catch (e) {
-      close();
+      const why = `The graph view could not draw the change (${String(e?.message ?? e)}). It shows the graph before it: draw it again.`;
+      // (A warning: the host is told, and can draw the graph again.)
+      console.warn(why);
+      view?.say(why, { error: true });
       return false;
     }
     countNotShown();
@@ -365,6 +383,11 @@ export function createPane({ container, engine, commands, status: report, focus 
    */
   async function explore(line) {
     const at = performance.now();
+    if (/^\s*\.hide\s+others\s*;?\s*$/i.test(line)) {
+      const keep = view?.selectedWords() ?? "";
+      if (!keep) return failed("nothing is selected: select the nodes to keep, or name them (.hide others ID…)");
+      line = `.hide others ${keep}`;
+    }
     const r = await call("graph.explore", { command: line });
     const command = line.trim().replace(/;\s*$/, "");
     explored = { command: line, nodes: r.nodes, edges: r.edges, deltaBytes: r.delta?.byteLength ?? 0, drawn: null };
@@ -379,10 +402,12 @@ export function createPane({ container, engine, commands, status: report, focus 
     }
     const answer = { ok: !r.err, out: r.out, err: r.err };
     if (lost !== null) {
-      // The pane no longer draws what the engine holds: close both.
-      close();
-      return result({ ...answer, ok: false, error: `the graph view could not draw the change (${lost}); run .graph to draw it again` });
+      // The drawing is as it was, and the engine's graph a step ahead of it.
+      const error = `the graph view could not draw the change (${lost}), and shows the graph before it; run .graph to draw it again`;
+      view?.say(error, { error: true });
+      return result({ ...answer, ok: false, error });
     }
+    if (!/^\.graph\b|\s--sql\b/i.test(command)) view?.say(r.err ? r.err.replace(/\x1b\[[0-9;]*m/g, "").trim() : spoken(command, r.out), { error: Boolean(r.err) });
     if (r.delta) countNotShown();
     return result({ ...answer, replay: r.delta ? command : null });
   }
@@ -437,6 +462,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     focus();
   };
   ui.pane.addEventListener("keydown", (e) => {
+    if (!exploring) {
+      if (e.key === "Escape" && view?.clearSelection()) e.preventDefault();
+      return;
+    }
     // `/` searches, from anywhere in the pane.
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -481,6 +510,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     preview: (deltaBytes, options) => (isOpen() ? (view?.preview(deltaBytes, options) ?? null) : null),
     /** End the preview: whether there was one. {accept: true}: its delta is applied next. */
     exitPreview: (options) => view?.exitPreview(options) ?? false,
+    /** Fit the whole drawing in what is clear of it. */
+    fit: () => isOpen() && view?.fitAll(),
+    /** What the host lays over the canvas (its `--graph-clear-*` lengths) has changed. */
+    clearChanged: () => isOpen() && view?.clearChanged(),
     previewCounts: () => view?.previewCounts() ?? null,
     /** The drawing's positions, camera and selections ({result: true}: its UGR too), or null. */
     snapshotState: (options) => (isOpen() ? (view?.snapshotState(options) ?? null) : null),

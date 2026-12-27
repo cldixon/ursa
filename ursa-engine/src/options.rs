@@ -470,6 +470,15 @@ extensions_options! {
         /// the same in either, but for the last bits of floating-point sums
         /// and the choice among equally short paths. Default plain.
         pub index_layout: IndexLayout, default = IndexLayout::Plain
+        /// Whether the numeric results of recent algorithm calls are kept in
+        /// memory, so the same call over the same graph is not computed
+        /// again (URSA-99). Results are the same either way. false drops
+        /// what is kept. Default true.
+        pub result_cache: bool, default = true
+        /// The most memory the kept results take together, over every graph
+        /// of the session; past it the least recently used are dropped, and
+        /// a result that would not fit is not kept. Default 512MiB.
+        pub result_cache_limit: ByteSize, default = ByteSize(DEFAULT_RESULT_CACHE_LIMIT)
         /// Whether reads of remote files (https://, s3://, gs://, az://) go
         /// through Ursa's local cache: their size and ETag, and the bytes
         /// read, are kept on disk, so a second query, or a new process, does
@@ -580,6 +589,23 @@ pub fn match_kernels(options: &datafusion::config::ConfigOptions) -> bool {
         .extensions
         .get::<UrsaOptions>()
         .is_none_or(|o| o.match_kernels)
+}
+
+/// The default `ursa.result_cache_limit`: a PageRank of 40M nodes is 320 MB.
+const DEFAULT_RESULT_CACHE_LIMIT: u64 = 512 << 20;
+
+/// The most bytes of algorithm results the session keeps
+/// (`ursa.result_cache_limit`); `None` when it keeps none
+/// (`ursa.result_cache = false`, or a limit of 0).
+pub fn result_cache_limit(config: &SessionConfig) -> Option<u64> {
+    let limit = config
+        .options()
+        .extensions
+        .get::<UrsaOptions>()
+        .map_or(DEFAULT_RESULT_CACHE_LIMIT, |o| {
+            o.result_cache_limit.0 * u64::from(o.result_cache)
+        });
+    (limit > 0).then_some(limit)
 }
 
 /// The session's `ursa.relabel`: whether a new graph index of enough edges

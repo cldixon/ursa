@@ -485,7 +485,7 @@ fn level_from(graph: &Graph, resolution: f64, seed: u64, start: Vec<u32>) -> Vec
     }
     let scale = resolution / graph.m2;
     by_weights!(&graph.weights, ws => {
-        super::leiden::move_nodes(graph, ws, &graph.k, scale, seed, start)
+        super::moving::move_nodes(graph, ws, &graph.k, scale, seed, start)
     })
     .0
 }
@@ -1241,7 +1241,7 @@ pub(super) struct Graph {
     /// Every weight and self-loop is a non-negative integer and `m2 < 2^52`,
     /// so every sum [`Graph::aggregate`] forms (of these values and their
     /// halves) is exact, and the same in any order (#359).
-    exact: bool,
+    pub(super) exact: bool,
 }
 
 /// The weights of a [`Graph`]'s adjacency slots (#450). An unweighted level 0
@@ -1380,8 +1380,9 @@ fn write_runs<W: Weight>(
 /// [`Graph::aggregate_owned`]'s first step, in place: each node's segment
 /// (under `offsets`) has its neighbours relabelled to their communities,
 /// edges inside its own community folded into its self-loop, and the rest
-/// sorted and coalesced over the segment's front; the segments are then moved
-/// down and the arrays shrunk. Returns the new offsets.
+/// coalesced over the segment's front, in the order the communities are met;
+/// the segments are then moved down and the arrays shrunk. Returns the new
+/// offsets.
 ///
 /// Coalesced weights are summed in the store's own type. A one-byte count
 /// that would pass 255 starts another entry for the same community instead
@@ -1389,54 +1390,61 @@ fn write_runs<W: Weight>(
 /// [`Graph::collapse`] sums like any other entry, and since every weight is
 /// a whole number (the graph is [`exact`](Graph::exact)) the sums come out the
 /// same. A segment never grows: each entry written takes one read before it.
+///
+/// A worker keeps where in the segment it last wrote each community. That is
+/// never cleared: it holds if the segment has the community there.
 fn fold_segments<W: Weight>(
     offsets: &[usize],
     targets: &mut Vec<u32>,
     weights: &mut Vec<W>,
     self_loop: &mut [f64],
     comm: &[u32],
+    c: usize,
 ) -> Vec<usize> {
     let n = self_loop.len();
     let bounds = node_blocks(offsets, 4 * current_num_threads());
+    let last: Vec<Mutex<Vec<u32>>> = (0..current_num_threads().max(1))
+        .map(|_| Mutex::default())
+        .collect();
     let ranges: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
     let lens: Vec<usize> = split_blocks(targets, offsets, &bounds)
         .into_par_iter()
         .zip(split_blocks(weights, offsets, &bounds))
         .zip(split_at_bounds(self_loop, &bounds))
         .zip(ranges.par_iter())
-        .map_init(
-            Vec::new,
-            |scratch: &mut Vec<(u32, W)>, (((ts, ws), loops), &(lo, hi))| {
-                let base = offsets[lo];
-                let mut lens = Vec::with_capacity(hi - lo);
-                let mut k = 0;
-                for u in lo..hi {
-                    let cu = comm[u];
-                    let seg = offsets[u] - base..offsets[u + 1] - base;
-                    scratch.clear();
-                    for (&v, &w) in ts[seg.clone()].iter().zip(&ws[seg]) {
-                        let cv = comm[v as usize];
-                        if cv == cu {
-                            loops[u - lo] += w.get() / 2.0;
-                        } else {
-                            scratch.push((cv, w));
-                        }
+        .map(|(((ts, ws), loops), &(lo, hi))| {
+            let mut last = last[worker_index() % last.len()]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            last.resize(c, 0);
+            let base = offsets[lo];
+            let mut lens = Vec::with_capacity(hi - lo);
+            let mut k = 0;
+            for u in lo..hi {
+                let cu = comm[u];
+                let first = k;
+                for i in offsets[u] - base..offsets[u + 1] - base {
+                    if let Some(&ahead) = ts.get(i + PREFETCH) {
+                        prefetch(comm, ahead as usize);
                     }
-                    scratch.sort_unstable_by_key(|&(cv, _)| cv);
-                    let first = k;
-                    for &(cv, w) in scratch.iter() {
-                        // `k` never passes the segment's start, which is read.
-                        if !(k > first && ts[k - 1] == cv && ws[k - 1].merge(w)) {
-                            ts[k] = cv;
-                            ws[k] = w;
-                            k += 1;
-                        }
+                    let (cv, w) = (comm[ts[i] as usize], ws[i]);
+                    if cv == cu {
+                        loops[u - lo] += w.get() / 2.0;
+                        continue;
                     }
-                    lens.push(k - first);
+                    // `k <= i`: the entry is read before it is written.
+                    let at = first + last[cv as usize] as usize;
+                    if !(at < k && ts[at] == cv && ws[at].merge(w)) {
+                        ts[k] = cv;
+                        ws[k] = w;
+                        last[cv as usize] = (k - first) as u32;
+                        k += 1;
+                    }
                 }
-                lens
-            },
-        )
+                lens.push(k - first);
+            }
+            lens
+        })
         .collect::<Vec<_>>()
         .concat();
     let mut new_offsets = vec![0usize; n + 1];
@@ -1856,7 +1864,7 @@ impl Graph {
     ///
     /// Each node's segment is first collapsed in place: its neighbours are
     /// relabelled to their communities, edges inside its own community are
-    /// folded into its self-loop, and the rest are sorted and coalesced, one
+    /// folded into its self-loop, and the rest are coalesced, one
     /// entry per neighbouring community, written over the segment's front.
     /// The segments are then moved down (as in `from_topology`'s pass 4) and
     /// the arrays shrunk, so only one entry per (node, neighbouring
@@ -1881,7 +1889,7 @@ impl Graph {
         } = self;
         drop(k);
         let new_offsets = by_weights!(&mut weights, ws => {
-            fold_segments(&offsets, &mut targets, ws, &mut self_loop, comm)
+            fold_segments(&offsets, &mut targets, ws, &mut self_loop, comm, c)
         });
         drop(offsets);
         // Neighbours are communities now, and no edge is inside one. (With

@@ -5,10 +5,12 @@ usecase: common-crawl
 draft: true
 ---
 
-<!-- DRAFT, NOT READY TO PUBLISH. The queries have been run only on a
-generated graph of 3,227 made-up domains. Sections marked WAITING need the mid
-run (README.md, "Run it") and a committed mid report. Every result shown below
-comes from the generated graph and says so. -->
+<!-- DRAFT, NOT READY TO PUBLISH. The queries have been run on a generated
+graph of 3,227 made-up domains and on a real cut: the 1,000,000 best-placed
+domains of Common Crawl's domain graph and the 93,294,164 links among them.
+Not on the whole domain graph. Common Crawl's terms of use have not been read
+yet. Real numbers come from reports/2026-12-25-*; each section says which graph
+it is about. -->
 
 PageRank was invented for one graph: pages, and the links between them. Most
 of us have only met it on something smaller. Common Crawl makes it possible to
@@ -41,10 +43,12 @@ CREATE PROPERTY GRAPH web
                      DESTINATION KEY (dst) REFERENCES domains (id));
 ```
 
-While building this we could not download the real files, so we wrote a small
-web of our own in the same format: 3,227 made-up domains and 30,382 links, with
-twelve topics and one link farm hidden in it. The results below are from that
-web. They show what the queries do. They say nothing about the real one.
+The whole graph did not fit the machine we had, so we cut it: the 1,000,000
+domains Common Crawl places highest by harmonic centrality, and the links among
+them. That keeps 93,294,164 links, 6.11% of the total. We also wrote a small web
+of our own in the same format, 3,227 made-up domains with twelve topics and one
+link farm hidden in it, to see whether the queries find what we know is there.
+Each result below says which of the two it is from.
 
 ## Does the ranking agree?
 
@@ -58,7 +62,14 @@ and correlate the two orders. On the generated web the "published" ranks were
 computed by NetworkX, and the two agree at every k: the same domains, a rank
 correlation of 1.0, and no difference in the scores to six decimals.
 
-**WAITING for the mid run:** the same table for the real top 100,000.
+On the real cut they do not agree so closely, and they should not. Of the
+published top 100, 76 are in Ursa's top 100; of the top 1,000, 724. Over the
+whole million the rank correlation is 0.867. The published scores count links
+from all 126 million domains, and ours only those from the best-placed million.
+SciPy, given the same cut, agrees with Ursa to a relative difference of 1e-12.
+
+**WAITING for a run on the whole domain graph:** the same table where the two
+should agree.
 
 ## Who is propping up whom?
 
@@ -87,8 +98,9 @@ first with a share of zero. The next domain keeps 0.65%.
 On the real web a low share is a reason to look, not a verdict. A corner of the
 web that the trusted sites do not link to looks just the same.
 
-**WAITING for the mid run:** what it turns up, described in kind and without
-naming small sites.
+On the real cut the domains that lose most are, by their names, mostly domain
+resellers and registrars, and the hosts that serve files for site builders. None
+drops to zero: the lowest keeps 20% of its score.
 
 ## Neighbourhoods, and a map
 
@@ -109,8 +121,12 @@ the middle:
 
 *Generated data, not the real web.*
 
-**WAITING for the mid run:** the ten largest communities of the real web with
-the domains at the front of each, and the map of the top 50,000.
+The real cut falls into 15 communities, the largest of 311,382 domains. In nine
+of them the most common top-level domain is a country's.
+
+![10,000 real domains placed by a force-directed layout](web-map-top1m.svg)
+
+*Real data: the 10,000 best-placed domains of the cut.*
 
 ## How far does a link go?
 
@@ -122,7 +138,8 @@ GROUP BY distance ORDER BY distance;
 In the generated web the best-placed domain links to 9 others. In two clicks
 you can be at 91 domains, and in three at 610, out of 3,227.
 
-**WAITING for the mid run:** the same for real sites.
+In the real cut, `commoncrawl.org` links to 286 of the million domains. Two
+clicks reach 945,991 of them, and three reach them all.
 
 ## Against other libraries
 

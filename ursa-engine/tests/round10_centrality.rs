@@ -350,12 +350,12 @@ async fn subsets_check_their_arguments() {
         (
             "betweenness_subset(karate, sources => [0], target => 1)",
             "betweenness_subset() has no parameter 'sources'; did you mean 'source'? Its \
-             parameters are: source, target, weight, direction",
+             parameters are: source, target, weight, direction, exclude, exclude_edges",
         ),
         (
             "betweenness_subset(karate, source => [0], targets => [1])",
             "betweenness_subset() has no parameter 'targets'; did you mean 'target'? Its \
-             parameters are: source, target, weight, direction",
+             parameters are: source, target, weight, direction, exclude, exclude_edges",
         ),
         (
             "betweenness_subset(karate, source => [0])",

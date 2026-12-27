@@ -217,20 +217,20 @@ async fn random_walk_matches_the_traversals_guide() {
     assert_eq!(
         out,
         "\
-+---------+------+----+
-| walk_id | step | id |
-+---------+------+----+
-| 0       | 0    | 0  |
-| 0       | 1    | 13 |
-| 0       | 2    | 33 |
-| 1       | 0    | 0  |
-| 1       | 1    | 1  |
-| 1       | 2    | 17 |
-| 2       | 0    | 1  |
-| 2       | 1    | 7  |
-| 3       | 0    | 1  |
-| 3       | 1    | 3  |
-+---------+------+----+"
++---------+------+----+-------+
+| walk_id | step | id | start |
++---------+------+----+-------+
+| 0       | 0    | 0  | 0     |
+| 0       | 1    | 13 | 0     |
+| 0       | 2    | 33 | 0     |
+| 1       | 0    | 0  | 0     |
+| 1       | 1    | 1  | 0     |
+| 1       | 2    | 17 | 0     |
+| 2       | 0    | 1  | 1     |
+| 2       | 1    | 7  | 1     |
+| 3       | 0    | 1  | 1     |
+| 3       | 1    | 3  | 1     |
++---------+------+----+-------+"
     );
     let sql = "SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => \
                2, random_seed => 7)";
@@ -503,6 +503,10 @@ async fn schemas() {
         out.contains("| id          | Utf8      | NO          |"),
         "{out}"
     );
+    assert!(
+        out.contains("| start       | Utf8      | NO          |"),
+        "{out}"
+    );
 }
 
 /// The node ids are a child plan of the traversal node, read when it runs;
@@ -708,7 +712,7 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM hop(karate, seed => [0])",
             "hop() has no parameter 'seed'; did you mean 'seeds'? Its parameters are: seeds, \
-             steps, direction, per_seed",
+             steps, direction, per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], seeds => [1])",
@@ -725,7 +729,7 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM hop(karate, seeds => [0], weight => weight)",
             "hop() has no parameter 'weight'. Its parameters are: seeds, steps, direction, \
-             per_seed",
+             per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM hop(karate, seeds => (SELECT id, club FROM karate.nodes))",
@@ -771,7 +775,7 @@ async fn errors_are_for_people() {
             "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, mode => 'both')",
             "random_walk() has no parameter 'mode'. Its parameters are: seeds, steps, \
              walks_per_node, random_seed, weight, direction, return_factor, in_out_factor, \
-             restart",
+             restart, exclude, exclude_edges",
         ),
         // #415: the old names and other systems' are refused, pointing to
         // Ursa's one name for the role, and only to a parameter that can take
@@ -779,46 +783,46 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM hop(karate, seeds => [0], n => 2)",
             "hop() has no parameter 'n'; did you mean 'steps'? Its parameters are: seeds, \
-             steps, direction, per_seed",
+             steps, direction, per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], max_hops => 2)",
             "hop() has no parameter 'max_hops'; did you mean 'steps'? Its parameters are: \
-             seeds, steps, direction, per_seed",
+             seeds, steps, direction, per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], depth := 2)",
             "hop() has no parameter 'depth'; did you mean 'steps'? Its parameters are: seeds, \
-             steps, direction, per_seed",
+             steps, direction, per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM hop(karate, start => [0], k => 2)",
             "hop() has no parameter 'start'; did you mean 'seeds'? Its parameters are: seeds, \
-             steps, direction, per_seed",
+             steps, direction, per_seed, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM random_walk(karate, start => [0], steps => 2)",
             "random_walk() has no parameter 'start'; did you mean 'seeds'? Its parameters are: \
              seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
-             in_out_factor, restart",
+             in_out_factor, restart, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, seed => 7)",
             "random_walk() has no parameter 'seed'; did you mean 'random_seed'? Its parameters \
              are: seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
-             in_out_factor, restart",
+             in_out_factor, restart, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM random_walk(karate, seed => [0], steps => 2)",
             "random_walk() has no parameter 'seed'; did you mean 'seeds'? Its parameters are: \
              seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
-             in_out_factor, restart",
+             in_out_factor, restart, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM random_walk(karate, seeds => [0], n = 2)",
             "random_walk() has no parameter 'n'; did you mean 'steps'? Its parameters are: \
              seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
-             in_out_factor, restart",
+             in_out_factor, restart, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM algorithms(karate, hop(seeds => [0]))",
@@ -1469,13 +1473,13 @@ async fn distances_takes_a_source_and_explains_its_errors() {
         (
             "SELECT * FROM distances(karate, source => 0, cutoff => 2)",
             "distances() has no parameter 'cutoff'; did you mean 'max_distance'? Its parameters \
-             are: source, weight, direction, max_distance",
+             are: source, weight, direction, max_distance, exclude, exclude_edges",
         ),
         // `seeds` is no other name of `source`, though both take a list.
         (
             "SELECT * FROM distances(karate, seeds => [0])",
             "distances() has no parameter 'seeds'. Its parameters are: source, weight, \
-             direction, max_distance",
+             direction, max_distance, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM distances(karate, source => 0, direction => 'up')",

@@ -11,6 +11,11 @@
 //! the whole id store and whose keys are the nodes' numbers. The strings are
 //! the same; only the column's type changes.
 //!
+//! None of these types depends on how long the ids are. A `Utf8` column (and
+//! a dictionary's values) holds 2 GiB at most, so a result with more is given
+//! in several batches (URSA-45, [`super::id_batches`]); views have no such
+//! limit.
+//!
 //! The type is set after the query is planned, by [`IdOutputRule`], an
 //! analyzer rule run before DataFusion's own: it gives the graph nodes their
 //! new `id` type, recomputes the schema of every plan node above them, and

@@ -26,6 +26,7 @@ So what works on EC2 runs unchanged on Fargate.
 | `dry-run.sh` | What `bench-cloud.sh --dry-run` puts in place of `aws` and `docker` |
 | `usecase_cloud.py`, `prices.toml` | The settings, estimate and newest run of a use case, for `bench-cloud.sh --usecase`; the hourly prices it uses |
 | `test_usecase_cloud.py` | Tests of the use-case paths, with `--dry-run` and no AWS: `python3 -m unittest benchmarks/bluesky_cloud/test_usecase_cloud.py` |
+| `round10/` | One end-to-end run of the standard steps and every feature since round 9, built from a commit on the instance; [how to run it](round10/README.md) |
 | `cloud-session-setup.sh` | Setup script for a Claude Code cloud environment: the AWS CLI and boto3 |
 
 ## The benchmark (`run.py`)

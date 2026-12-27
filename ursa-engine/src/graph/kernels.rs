@@ -13,30 +13,29 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    make_comparator, new_null_array, Array, ArrayRef, AsArray, DictionaryArray, Int64Array,
-    UInt32Array,
+    make_comparator, new_null_array, Array, ArrayRef, AsArray, Int64Array, UInt32Array,
 };
 use datafusion::arrow::compute::{
-    cast, cast_with_options, concat, sort_to_indices, take, CastOptions, SortOptions,
+    cast, cast_with_options, sort_to_indices, take, CastOptions, SortOptions,
 };
 use datafusion::arrow::datatypes::{DataType, Float64Type, UInt32Type};
-use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::AggKind;
 use ursa_core::algo::Subgraph;
-use ursa_core::catalog::{Call, ColumnType, Evaluator, Inputs, OutputDtype};
-use ursa_core::id_map::string_views;
+use ursa_core::catalog::{Call, ColumnType, DispatchError, Evaluator, Inputs, OutputDtype};
 use ursa_core::topology::EdgeMask;
 
 use super::gather;
+use super::id_batches::{concat_wide, Column, GraphRows};
 use super::index::GraphIndex;
 use super::node::Output;
 use super::projection::Columns;
+use super::result_cache::{self, Computed, Reads};
 use super::traversal;
 use crate::notices::{NoticeLevel, Notifier};
 
-/// The batch for `outputs` over `index`: `id` first when `per_node`, then one
+/// The rows of `outputs` over `index`: `id` first when `per_node`, then one
 /// column per output; of these, the columns `columns` gives. A per-edge
 /// function's keys come back as the graph's: its node numbers as node ids,
 /// its edge ids as rows of the edge table ([`GraphIndex::edge_row`]). `weights` holds
@@ -57,6 +56,10 @@ use crate::notices::{NoticeLevel, Notifier};
 /// not given is not read (URSA-76). An `id` column given as node numbers
 /// ([`Columns::with_node_numbers`]) is the row numbers, its ids read for the
 /// rows a limit keeps (URSA-98).
+///
+/// With a `result_limit`, a call whose result the session keeps for this
+/// index is answered from it, and one computed is kept, within that many
+/// bytes ([`super::result_cache`]).
 #[allow(clippy::too_many_arguments)]
 pub fn batch(
     index: &GraphIndex,
@@ -67,7 +70,8 @@ pub fn batch(
     columns: &Columns,
     notifier: &Notifier,
     exclusion: Option<&Exclusion>,
-) -> Result<RecordBatch> {
+    result_limit: Option<u64>,
+) -> Result<GraphRows> {
     let first = usize::from(per_node);
     // Excluded edges are masked out of the index; excluded nodes leave it,
     // so the calls run over the compacted graph, its weights and values
@@ -103,9 +107,31 @@ pub fn batch(
         ));
     }
     // The evaluator memoizes by weight address: the columns outlive it.
-    let mut eval = Evaluator::new(topology, mask);
+    let by_id = outputs.iter().any(|o| {
+        matches!(
+            o.call,
+            Call::LabelPropagation {
+                synchronous: true,
+                ..
+            }
+        )
+    });
+    let id_order = match by_id {
+        true => Some(nodes_by_id(index, sub.map(|s| &**s))?),
+        false => None,
+    };
+    let mut eval = Evaluator::new(topology, mask).with_id_order(id_order.as_deref());
     let mut rows = per_node.then(|| view.map_or(topology.n_nodes(), |v| v.n_nodes(index)));
     let mut computed = Vec::with_capacity(outputs.len());
+    // The rows of an `exclude` query have no identity to keep a result under.
+    let results = match exclusion {
+        None | Some(Exclusion::Filtered(_)) => index.results().zip(result_limit),
+        Some(Exclusion::Edges(_) | Exclusion::Nodes(_)) => None,
+    };
+    // The calls asked of the results kept so far: each once, for all its
+    // columns, so what it has to say is said once.
+    let mut asked: Vec<(Call, Option<usize>, Arc<Computed>)> = Vec::new();
+    let mut caveats = Vec::new();
     for (i, o) in outputs.iter().enumerate() {
         // An output of the SQL engine's own (`functions::outputs`).
         let column = if o.field >= o.call.spec().outputs.len() {
@@ -121,10 +147,10 @@ pub fn batch(
                     let stranded = ursa_core::algo::stranded_weight(topology, mask, &values);
                     Arc::new(datafusion::arrow::array::Float64Array::from(stranded)) as ArrayRef
                 }
-                _ => engine_output(view.map_or(index.n_dropped(), |v| v.n_dropped), o)?,
+                _ => engine_output(index, view, o)?,
             }
         } else {
-            let weights = o.weight.map(|i| match sub {
+            let column_weights = o.weight.map(|i| match sub {
                 Some(_) => sub_weights[i].as_slice(),
                 None => weights[i].as_slice(),
             });
@@ -133,7 +159,7 @@ pub fn batch(
                 None => values.map(|v| v.values.as_slice()),
             };
             let inputs = Inputs {
-                weights,
+                weights: column_weights,
                 attribute: (o.call.spec().reads_attribute()
                     || super::functions::kernel_takes_node_values(o.call.spec())
                     || super::functions::node_labels(o.call.spec()).is_some())
@@ -144,9 +170,64 @@ pub fn batch(
                 Some(view) => view.call(&o.call, o.field),
                 None => (o.call, o.field),
             };
-            let column = eval
-                .column(&call, inputs, field, OutputDtype::F64)
-                .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
+            let failed =
+                |e: DispatchError| DataFusionError::Internal(format!("{}: {e}", o.call.name()));
+            let read = o.weight.map(|i| &weights[i]);
+            let results = results.filter(|_| {
+                result_cache::keeps(&call)
+                    && inputs.attribute.is_none()
+                    && read.is_none_or(|w| index.holds_weights(w))
+            });
+            let column = match results {
+                None => eval
+                    .column(&call, inputs, field, OutputDtype::F64)
+                    .map_err(failed)?,
+                Some((results, limit)) => {
+                    let before = asked
+                        .iter()
+                        .find(|(c, w, _)| *c == call && *w == o.weight)
+                        .map(|(_, _, found)| Arc::clone(found));
+                    let found = match before {
+                        Some(found) => found,
+                        None => {
+                            // Said by the calls before this one.
+                            caveats.extend(eval.take_caveats());
+                            let reads = Reads {
+                                weights: read,
+                                view,
+                            };
+                            let (found, held) = results
+                                .get_or_compute(&call, reads, limit, || {
+                                    let columns = eval.evaluate(&call, inputs)?;
+                                    Ok(Computed {
+                                        columns,
+                                        caveats: eval.take_caveats(),
+                                    })
+                                })
+                                .map_err(failed)?;
+                            if held {
+                                notifier.say(NoticeLevel::All, || {
+                                    format!(
+                                        "{}() was not computed again: its result is kept \
+                                         (ursa.result_cache)",
+                                        o.call.name()
+                                    )
+                                });
+                            }
+                            caveats.extend(found.caveats.iter().cloned());
+                            asked.push((call, o.weight, Arc::clone(&found)));
+                            found
+                        }
+                    };
+                    let column = found.columns.get(field).cloned();
+                    column.ok_or_else(|| {
+                        failed(DispatchError::NoSuchOutput {
+                            function: call.name(),
+                            output: field,
+                        })
+                    })?
+                }
+            };
             match (sub, view) {
                 (Some(sub), _) => in_parent(index, sub, o, column, values.is_some()),
                 (None, Some(view)) if per_node => view.per_node(index, &call, column)?,
@@ -156,7 +237,8 @@ pub fn batch(
         rows.get_or_insert(column.len());
         computed.push(columns.has(first + i).then_some(column));
     }
-    for caveat in eval.take_caveats() {
+    caveats.extend(eval.take_caveats());
+    for caveat in caveats {
         notifier.say(NoticeLevel::On, || caveat.to_string());
     }
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
@@ -174,7 +256,7 @@ pub fn batch(
         .nodes_in_original_order()
         .filter(|_| per_node && nodes.is_none());
     let ordered = values.and_then(|v| v.ordered.as_ref());
-    columns.batch(rows.unwrap_or(0), |i| {
+    columns.rows(rows.unwrap_or(0), |i| {
         if i < first {
             // Each row's node number in place of its id, to be read back
             // after a limit (`super::late_ids`): row `r` is the node whose
@@ -183,56 +265,81 @@ pub fn batch(
                 // The kept nodes: their original numbers, or their ids.
                 if columns.node_numbers() {
                     let numbers = nodes.iter().map(|&v| index.topology.original_id(v));
-                    return Ok(Arc::new(UInt32Array::from_iter_values(numbers)));
+                    let numbers = UInt32Array::from_iter_values(numbers);
+                    return Ok(Column::Array(Arc::new(numbers)));
                 }
-                let dense = UInt32Array::from(nodes.clone());
-                let ids = take(index.ids.user_id_array().as_ref(), &dense, None)?;
-                // Under `ursa.id_output` (URSA-78) the column is a view or a
-                // dictionary: these ids are a copy already, so cast them.
-                let to = columns.full().field(0).data_type();
-                if ids.data_type() == to {
-                    return Ok(ids);
-                }
-                return Ok(datafusion::arrow::compute::cast(&ids, to)?);
+                return Ok(Column::nodes(nodes.clone()));
             }
             if columns.node_numbers() {
                 let n = u32::try_from(index.topology.n_nodes())
                     .map_err(|_| DataFusionError::Internal("more nodes than u32 numbers".into()))?;
-                return Ok(std::sync::Arc::new(UInt32Array::from_iter_values(0..n)));
+                let numbers = UInt32Array::from_iter_values(0..n);
+                return Ok(Column::Array(Arc::new(numbers)));
             }
-            return id_column(index, columns.full().field(0).data_type());
+            return Ok(Column::EveryNode);
         }
         let column = computed[i - first].take().ok_or_else(|| {
             DataFusionError::Internal(format!("column {i} of a graph function is given twice"))
         })?;
         let o = &outputs[i - first];
-        let column = match o.call.spec().outputs.get(o.field).map(|s| s.ty) {
-            None => column,
-            // A per-edge function's keys: node numbers to ids, edge ids to
-            // rows of the edge table.
-            Some(ColumnType::Node) => take(index.ids.user_id_array().as_ref(), &column, None)?,
+        let column = match o.call.output_type(o.field) {
+            None => Column::Array(column),
+            // A per-edge function's keys, or labels that are nodes: node
+            // numbers to ids, edge ids to rows of the edge table.
+            Some(ColumnType::Node) => Column::Nodes(column.as_primitive().clone()),
             Some(ColumnType::Edge) => {
                 let edges = column.as_primitive::<UInt32Type>();
                 if let Some(view) = view {
                     let rows = view.edge_rows(index, edges.values());
-                    return Ok(Arc::new(Int64Array::from(rows)));
+                    return Ok(Column::Array(Arc::new(Int64Array::from(rows))));
                 }
                 let rows = edges.values().iter().map(|&e| index.edge_row(e) as i64);
-                Arc::new(Int64Array::from_iter_values(rows))
+                Column::Array(Arc::new(Int64Array::from_iter_values(rows)))
             }
             Some(_) => {
                 let to = columns.full().field(i).data_type();
                 match (o.call, values) {
-                    (Call::LabelPropagation { .. }, Some(v)) => labels_of(&column, to, v)?,
+                    (Call::LabelPropagation { .. }, Some(v)) => labels_of(&column, to, v),
                     _ => retype(column, to, ordered)?,
                 }
             }
         };
-        match order {
-            Some(order) => gather::column(&column, order),
-            None => Ok(column),
-        }
+        let Some(order) = order else {
+            return Ok(column);
+        };
+        Ok(match column {
+            Column::Array(column) => Column::Array(gather::column(&column, order)?),
+            Column::Nodes(nodes) => Column::Nodes(numbers(gather::column(&array(nodes), order)?)),
+            Column::Taken { values, at } => Column::Taken {
+                values,
+                at: numbers(gather::column(&array(at), order)?),
+            },
+            Column::EveryNode => Column::EveryNode,
+        })
     })
+}
+
+/// The nodes of `index`, or of the part `sub` of it by its own numbers, in
+/// the order of their ids: integers by value, strings by their bytes, as `ORDER BY id` gives them.
+fn nodes_by_id(index: &GraphIndex, sub: Option<&Subgraph>) -> Result<Vec<u32>> {
+    let sorted = sort_to_indices(&index.ids.user_id_array(), None, None)?;
+    let Some(sub) = sub else {
+        return Ok(sorted.values().to_vec());
+    };
+    let mut number = vec![None; index.ids.len()];
+    for (new, &old) in (0u32..).zip(&sub.nodes) {
+        number[old as usize] = Some(new);
+    }
+    let kept = sorted.values().iter().filter_map(|&v| number[v as usize]);
+    Ok(kept.collect())
+}
+
+fn array(numbers: UInt32Array) -> ArrayRef {
+    Arc::new(numbers)
+}
+
+fn numbers(column: ArrayRef) -> UInt32Array {
+    column.as_primitive::<UInt32Type>().clone()
 }
 
 /// What a call leaves out of the graph (URSA-131): edges, masked out of the
@@ -263,7 +370,7 @@ fn in_parent(
     column: ArrayRef,
     given: bool,
 ) -> ArrayRef {
-    let ty = o.call.spec().outputs.get(o.field).map(|s| s.ty);
+    let ty = o.call.output_type(o.field);
     let names_node = !given
         && matches!(
             o.call,
@@ -283,61 +390,25 @@ fn in_parent(
     }
 }
 
-/// The `id` column of a per-node result over `index`, of type `to`: row `r`
-/// the id of the node whose original (first-seen) number is `r`. `Utf8` (or
-/// `Int64`) is the ids themselves, copied into that order on a relabelled
-/// index; under `ursa.id_output` (URSA-78) `Utf8View` is a view per row into
-/// the index's id store, and `Dictionary(UInt32, Utf8)` the whole id store
-/// with each row's node number as its key. No id byte is copied for either.
-fn id_column(index: &GraphIndex, to: &DataType) -> Result<ArrayRef> {
-    let order = index.topology.nodes_in_original_order();
-    let n = index.topology.n_nodes();
-    let store = || {
-        let ids = index.ids.user_id_array();
-        match ids.data_type() {
-            DataType::Utf8 => Ok(ids),
-            other => Err(DataFusionError::Internal(format!(
-                "a {to} id column over {other} ids"
-            ))),
-        }
-    };
-    match to {
-        DataType::Utf8View => {
-            let ids = store()?;
-            let ids = ids.as_string::<i32>();
-            let view = match order {
-                Some(order) => string_views(&[ids], n, |r| (0, order[r] as usize)),
-                None => string_views(&[ids], n, |r| (0, r)),
-            };
-            Ok(Arc::new(view))
-        }
-        DataType::Dictionary(..) => {
-            let keys = match order {
-                Some(order) => UInt32Array::from(order.to_vec()),
-                None => {
-                    let n = u32::try_from(n).map_err(|_| {
-                        DataFusionError::Internal("more nodes than u32 numbers".into())
-                    })?;
-                    UInt32Array::from_iter_values(0..n)
-                }
-            };
-            Ok(Arc::new(DictionaryArray::<UInt32Type>::try_new(
-                keys,
-                store()?,
-            )?))
-        }
-        _ => index.ids_in_original_order(),
-    }
-}
-
 /// An output the SQL engine adds to a catalog function's
-/// (`functions::outputs`): `describe`'s `n_dropped_edges`.
-fn engine_output(n_dropped: u64, o: &Output) -> Result<ArrayRef> {
+/// (`functions::outputs`): `describe`'s `n_dropped_edges` and
+/// `result_cache_bytes`, of the graph `index` is of, or of its `view`.
+fn engine_output(
+    index: &GraphIndex,
+    view: Option<&Arc<super::subgraph::View>>,
+    o: &Output,
+) -> Result<ArrayRef> {
     let spec = o.call.spec();
+    let one = |n: u64| {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        Ok(Arc::new(Int64Array::from(vec![n])) as ArrayRef)
+    };
     match super::functions::outputs(spec).get(o.field) {
         Some(out) if out.name == super::functions::N_DROPPED_EDGES.name => {
-            let n = i64::try_from(n_dropped).unwrap_or(i64::MAX);
-            Ok(std::sync::Arc::new(Int64Array::from(vec![n])))
+            one(view.map_or(index.n_dropped(), |v| v.n_dropped))
+        }
+        Some(out) if out.name == super::functions::RESULT_CACHE_BYTES.name => {
+            one(index.results().map_or(0, |r| r.bytes(view)))
         }
         _ => Err(DataFusionError::Internal(format!(
             "{} has no output {}",
@@ -349,34 +420,38 @@ fn engine_output(n_dropped: u64, o: &Output) -> Result<ArrayRef> {
 /// `column`, a kernel's `Float64`, as type `to`: an integer count cast, or
 /// the index of a value in `ordered` (the `min` or `max` of values read by
 /// order) taken from it.
-fn retype(column: ArrayRef, to: &DataType, ordered: Option<&ArrayRef>) -> Result<ArrayRef> {
+fn retype(column: ArrayRef, to: &DataType, ordered: Option<&ArrayRef>) -> Result<Column> {
     if column.data_type() == to {
-        return Ok(column);
+        return Ok(Column::Array(column));
     }
+    // Strings are held as `LargeUtf8` where there are many (`concat_wide`).
+    let of = |t: &DataType| t == to || (t == &DataType::LargeUtf8 && to == &DataType::Utf8);
     match ordered {
-        Some(ordered) if ordered.data_type() == to => {
+        Some(ordered) if of(ordered.data_type()) => {
             let positions: UInt32Array = column
                 .as_primitive::<Float64Type>()
                 .iter()
                 .map(|p| p.map(|p| p as u32))
                 .collect();
-            Ok(take(ordered.as_ref(), &positions, None)?)
+            Ok(Column::Taken {
+                values: Arc::clone(ordered),
+                at: positions,
+            })
         }
-        _ => Ok(cast(&column, to)?),
+        _ => Ok(Column::Array(cast(&column, to)?)),
     }
 }
 
 /// `label_propagation`'s column over the labels it was given: `column` holds
 /// each node's as an index into the distinct ones.
-fn labels_of(column: &ArrayRef, to: &DataType, given: &NodeValues) -> Result<ArrayRef> {
+fn labels_of(column: &ArrayRef, to: &DataType, given: &NodeValues) -> Column {
     match &given.ordered {
-        Some(labels) => Ok(take(
-            labels.as_ref(),
-            column.as_primitive::<UInt32Type>(),
-            None,
-        )?),
+        Some(labels) => Column::Taken {
+            values: Arc::clone(labels),
+            at: column.as_primitive::<UInt32Type>().clone(),
+        },
         // The query gave no rows.
-        None => Ok(new_null_array(to, column.len())),
+        None => Column::Array(new_null_array(to, column.len())),
     }
 }
 
@@ -448,8 +523,7 @@ fn order_codes(columns: &[&ArrayRef]) -> Result<(Vec<Vec<Option<f64>>>, ArrayRef
         .iter()
         .map(|c| cast(c, &to))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let refs: Vec<&dyn Array> = cast_columns.iter().map(|c| c.as_ref()).collect();
-    let all = concat(&refs)?;
+    let all = concat_wide(&cast_columns, &to)?;
     let sorted = sort_to_indices(&all, None, None)?;
     let compare = make_comparator(all.as_ref(), all.as_ref(), SortOptions::default())?;
     let mut codes: Vec<Option<f64>> = vec![None; all.len()];

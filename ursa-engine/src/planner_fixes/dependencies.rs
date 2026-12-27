@@ -86,6 +86,7 @@ impl RelationPlanner for CorrectRelations {
         relation: TableFactor,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<RelationPlanning> {
+        let by_name = matches!(relation, TableFactor::Table { .. });
         let holds_a_plan = matches!(
             relation,
             TableFactor::Derived { .. } | TableFactor::Table { args: None, .. }
@@ -96,7 +97,11 @@ impl RelationPlanner for CorrectRelations {
         LET_THROUGH.set(true);
         let plan = context.plan(relation);
         LET_THROUGH.set(false);
-        let plan = plan?;
+        let mut plan = plan?;
+        if by_name {
+            // A view's shared CTEs are this reference's own (URSA-233).
+            plan = crate::shared_cte::freshened(plan)?;
+        }
         // What a relation does not claim cannot mislead the query around it.
         let plan = if plan.schema().functional_dependencies().is_empty() {
             plan

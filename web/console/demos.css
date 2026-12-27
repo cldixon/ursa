@@ -1,0 +1,49 @@
+/* The menu of example data (demos.js), after the Console's name in its header. */
+
+/* A rule, as between the shell's name and what it does. */
+.core-title::after { content: ""; align-self: center; width: 1px; height: 24px; margin-left: 8px; background: var(--border); }
+.demo-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  font-weight: 500 !important;
+}
+.demo-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-button svg { flex: none; width: 12px; height: 12px; color: var(--muted); }
+.demo-button:hover { border-color: var(--faint); }
+.demo-menu {
+  inset: 46px auto auto var(--menu-left, 180px);
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - 62px);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--side);
+  color: var(--fg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
+}
+.demo-menu a {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.demo-menu b { display: block; font-weight: 500; }
+.demo-menu a span { color: var(--muted); font-size: 13px; }
+.demo-menu a:hover, .demo-menu a[aria-current] { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+
+@media (max-width: 760px) {
+  .core-title::after { margin-left: 4px; }
+  .demo-button { height: 40px; }
+  .demo-menu { inset: 54px auto auto 12px; }
+}

@@ -12,18 +12,316 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
-## [0.17.1] — 2026-12-27
+### Added
+
+- **The Console, stripped to its core: version 0.1.** The page at `/console/`,
+  on console.ursagraph.dev and from `ursa serve`, now has four things and one
+  loop: the session's graphs and tables, one SQL box with Run, the result as a
+  graph or a table, and what is selected in either, with its values. It is the
+  same for any data. The result has the whole window. The SQL box lies over it
+  at the upper left and minimizes to one line; the data and the query history
+  open under it, and what is selected at the right; one button clears all of
+  it down to the graph. A query in the history goes back in the box, to run
+  again. A menu in the header, a layer around the Console, opens
+  one of six example datasets; under `ursa serve` an example has a session of
+  its own, so it never touches your tables or your database file. The full Console, with its panels, layouts, Record and agents,
+  is unchanged at `/console/full/`. In the protocol, `hello {session: "new",
+  database: false}` (capability `detach`) asks for a session without the
+  server's database.
+
+- **A null model that shuffles reciprocated pairs: `rewire(g,
+  shuffle_reciprocal => true)`** (URSA-242). Pairs of nodes with an edge each
+  way are swapped with each other, and the other edges with each other, so
+  every node keeps its out-degree, its in-degree and its number of such pairs,
+  but not whom they join: the usual null model for a `triad_census`. With
+  `keep_reciprocal => true` the pairs stay where they are, and with them every
+  triangle made of them. The mode also turns directed cycles of three, and the
+  middle of directed paths, round, which swaps alone cannot. What `rewire`
+  returns without it is unchanged (`ursa-engine/tests/round18_rewire.rs`).
+- **Two-mode graphs declared with two vertex tables** (URSA-243), the
+  ad-chains study's gap. `bipartite_projection`, `bipartite_sets` and
+  `max_matching` now run on an edge table between two vertex tables, which was
+  refused: the sides are the two tables, and naming one chooses the side to
+  project onto, `bipartite_projection(fleet, model, applies_to)` (`direction`
+  still does). A node is a row of one table, so customer 7 and product 7 stay
+  two nodes, an edge end is looked up in its own table, and the two keys may
+  have different types. Output columns of one side carry its vertex table and
+  key type. `exclude =>` refuses an id that is in both tables; `exclude_edges`
+  takes it. Every other function still needs edges within one vertex table, and
+  its error now says what to do. Results on every other graph are unchanged
+  (`ursa-engine/tests/round18_bipartite.rs`).
+- **What chance would give `brokerage_roles`: `expected => true`** (URSA-244).
+  Ten more columns, `<role>_expected` and `<role>_z`: the mean of each count
+  over every way to deal the groups out among the other nodes, and how many
+  standard deviations the count is above it. The graph, the sizes of the groups
+  and the broker's own group stay as they are, and both numbers are exact, not
+  simulated. R's `sna::brokerage` compares with a random graph of the same
+  density instead: the shares of the roles are the same, the counts are not.
+- **`ursa_functions()` says which outputs are conditional** (URSA-244). Each of
+  `outputs` has a fourth field, `condition`: NULL for a column every call has,
+  else what a call must be given to have it. `personalized_pagerank` now lists
+  `seed` (`with per_seed => true`), and `rewire`'s `copy` (`with copies`) and
+  `articulation_points`' `stranded_weight` (`with values or attribute`) no longer
+  look like columns of every call. The function reference and `.functions
+  <name>` show it.
+- **Capacity within any number of steps: `max_steps => 4` and more on
+  `max_flow` and `max_flow_edges`** (URSA-241), the airlines study's open gap.
+  From four edges on, an edge can sit at two places on different paths, so the
+  flow is a linear program over the paths, not an ordinary maximum flow: the
+  fractional length-bounded maximum flow, which continues what 1, 2 and 3
+  return (unchanged). It is solved exactly, with a proof from the program's
+  dual, and can be a fraction when every capacity is whole; with `direction =>
+  'both'`, `max_flow_edges` lists an edge that paths use both ways twice. A
+  limit of the number of nodes less 1 or more gives the unlimited flow. A
+  problem that needs more than a few minutes' work is an error with the range
+  the flow is known to lie in. `min_cut` still takes at most 3, and says why:
+  the least cut of such paths is a different, NP-hard problem that can weigh
+  more than the flow. Checked against the path linear program in exact
+  rationals and scipy's HiGHS (`ursa-engine/tests/round17_flow.rs`).
+- **LDBC Graphalytics' community detection and clustering, and NetworkX's
+  directed clustering** (URSA-232). `label_propagation(g, synchronous => true,
+  max_iter => n)` is Graphalytics' CDLP: in each round every node takes, all at
+  once, the label most of its neighbours held after the round before, and the
+  smallest of several tied. The column then holds node ids, in their own type.
+  `clustering_coefficient(g, mode => 'graphalytics')` is Graphalytics' LCC on a
+  directed graph, and `mode => 'fagiolo'` is `nx.clustering` of a `DiGraph`.
+  The defaults, and what they return, are unchanged.
+- **Brokerage roles: `brokerage_roles(g, groups => (SELECT id, team FROM
+  ...))`** (URSA-232). For each node, the chains `a -> b -> c` through it that
+  no edge `a -> c` closes, counted by the groups of the three as Gould and
+  Fernandez do: `coordinator`, `itinerant`, `gatekeeper`, `representative`,
+  `liaison`, and their `total`. A node without a group has NULL, with a notice.
+- **A time window from the data, and many null models in one call**
+  (URSA-232), two gaps the use cases on real data found
+  (`ursa-engine/tests/round16_temporal_rewire.rs`):
+  - `temporal_reach` and `earliest_arrival` take a query of one value for
+    `start`, `end` and `min_transfer`, alone or in an expression: `start =>
+    (SELECT median(second) FROM emails)`. It runs each time the statement
+    does, so a view over the call follows the data. In a `LATERAL` join they
+    can read a column of the row, for a window of its own per row. `now()` and
+    `random()` are still refused.
+  - `rewire(g, copies => 20, seed => 1)` returns 20 rewired graphs, made in
+    parallel, with their number in a first column `copy`. Copy i is the graph
+    that `seed + i - 1` gives. Without `copies` the columns and the rows are as
+    before.
+  - `rewire(g, keep_reciprocal => true)` leaves every pair of nodes with an
+    edge each way as it is and makes no other, so a directed null model keeps
+    the reciprocity too.
+- **Harmonic centrality on a large graph: `harmonic(g, sample => 0.001, seed
+  => 1)`** (URSA-226). It searches from that share of the nodes, those
+  `closeness` would pick, and scales their sum by the number of nodes over the
+  number sampled, so each node's estimate is right on average, directed or not.
+  A notice states the error at 95% confidence, as for `closeness`; `sample =>
+  1.0` is exact and has none (`ursa-engine/tests/round16_centrality.rs`).
+- **A sample as a number of nodes: `sample_size => 1000`** (URSA-226), instead
+  of `sample`'s fraction, on `betweenness`, `edge_betweenness`, `closeness` and
+  `harmonic`. The two together are an error. A number no smaller than the
+  graph's nodes gives the exact scores.
+- **`personalized_pagerank(per_seed => true)`** (URSA-232): a ranking from each
+  seed on its own, in one call, as `(seed, id, personalized_pagerank)`, with a
+  row for every seed and node. The scores are those of a call for that seed
+  alone. Without it the seeds are one starting point, as before.
+- **`random_walk` says where each walk started** (URSA-232), in a new last
+  column, `start`: the seed's id, on every row of the walk.
+- **A notice when no seed was given.** `seeds => NULL`, an empty list or a query
+  that returns no ids still gives the result it did, and now says that no seed
+  was given: `hop`, `random_walk`, `personalized_pagerank`, `temporal_reach`,
+  `cascade`, `cascade_size` and `sir`.
+- **The Console's stage layout: the graph has the page.** One panel beside it
+  has two tabs: Ask, the conversation with an agent, and SQL, the editor with
+  what you ran. Each thing an agent ran is a line of words that opens to its
+  exact SQL. Sources, Catalog, the Inspector and the whole Record are drawers
+  behind a rail. On a phone the panel is a sheet that opens from a bar. The
+  hosted Console opens in it at every width, and `ursa serve` in windows under
+  1024px; `?layout=stage` or the header's button opens it anywhere, and
+  `?layout=workspace` has every panel at once, as before.
+
+- **The ownership use case runs with OpenSanctions on real data** (queries 07
+  to 10, `usecases/ownership`), and its README says how to take that source
+  out. It no longer keeps a person's OpenSanctions id: a person's key is a
+  keyed hash, as for the UK register.
+
+- **The most central nodes of a large graph: `closeness_top_k` and
+  `harmonic_top_k`** (URSA-218). The first k rows of `closeness` and
+  `harmonic`, ordered by score, without scoring every node: a node's search
+  stops once its score cannot be among the k best. The scores are the exact
+  functions' to the bit, ties go to the first in the graph's node order, and
+  the result is the same on any number of threads
+  (`ursa-engine/tests/round15_top_closeness.rs`):
+  - `closeness_top_k(g, k => 10, weight => ..., direction => 'out',
+    wf_improved => true)`: `(rank, id, closeness)`.
+  - `harmonic_top_k(g, k => 10, weight => ..., direction => 'out')`: `(rank,
+    id, harmonic)`.
+
+- **Five use cases on real data** (URSA-115, 116, 118, 119, 221), under
+  `usecases/`: LDBC's social network reads at scale factor 1 with a DuckPGQ
+  comparison (`ldbc-snb`), a real cut of Common Crawl's domain graph
+  (`common-crawl`), eight real standard graphs validated against LDBC
+  Graphalytics reference outputs (`standard-graphs`), an organisation's email
+  on SNAP email-Eu-core with time-respecting paths and spread (`email`), and
+  Bluesky's follow graph, on a generated sample for now (`bluesky`).
+- **A second Console demo, "Who really controls this company?"**, on company
+  ownership (`usecases/ownership/console-demo`), offline, from the committed cut
+  of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the
+  120 of its 220 companies that hang on one holding company, and the group level
+  by level under a slider. With a scripted agent and a brief for a real one.
+  Covered by `web/tests/console-demo-ownership.ts`. It needed these changes to
+  the Console, for any data:
+  - `-- @title` above a statement works without a `-- @param`, and stays on its
+    tab in the workspace.
+  - In the log layout, the line about the graph stands clear of a legend of
+    several lines.
+  - Rank by gives long keys less room than names.
+- **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
+  With nothing selected, pick degree, PageRank, betweenness, closeness, core
+  number, communities or components and run it on the graph of the tab shown.
+  It runs as plain SQL and is in the Record like any query. The ranked list
+  selects a node at a click, and "Size nodes" or "Colour nodes" gives the
+  drawing its values without laying it out again. Under it are the view's
+  own figures (nodes, edges, density, components, degrees, categories), each
+  with its SQL to copy. Covered by `web/tests/console-metrics.ts`.
+- **The graph view: drag, pin, hide others, a menu and keys** (URSA-28).
+  Dragging a node with a mouse or a pen pins it where it is dropped, and it
+  stays there through later expansions. A right click, the menu key or
+  Shift+F10 opens a menu: expand, hide, hide others, pin, path from and to
+  here, inspect, copy id; on empty space, undo, redo, show the hidden nodes,
+  fit and find. Each has a key, and `?` lists them. New commands: `.pin ID
+  [AT x y]…`, `.unpin ID…|all` and `.hide others ID…`; `.undo` takes each
+  back, and `explorer.nodes` has a `pinned` column. A graph of up to 200
+  nodes is also a list for the keyboard and a screen reader. A change that
+  does not fit the drawing no longer closes the view: it stays as it was and
+  says so. The view's `info().selection` has each node's name and label.
+- **The Console: proposals that keep up, key numbers, a session title, and
+  what the agent read** (URSA-166).
+  - An agent's proposal stays open while you change the graph, as long as its
+    step still does something there; else it is marked out of date, rather
+    than going out of date at any change. A preview ends when its graph
+    changes.
+  - A finding can carry its key number, `figure: {value, label, nodes?}`: it
+    heads the finding's card, and is drawn on its graph beside the nodes it
+    names.
+  - The session has a title that every page and agent sees, and either side
+    writes: in the log layout's head, or with the new MCP tool `title`.
+  - The Record says when an agent has read your note or selection.
+  - The protocol gains the operations `title`, `title.set` and `read`, the
+    `title` event, and the capabilities `title` and `read`; all are additions.
+- **A mistyped argument to a graph function gets every name it takes.** The
+  error for an unknown named argument now lists `exclude`, `exclude_edges`
+  and `partition` with the function's own parameters, and suggests them:
+  `excludes => …` gets "did you mean 'exclude'?".
+- **Closeness from a sample: `closeness(g, sample => 0.01, seed => 1)`**
+  (URSA-106), for a graph where a search from every node is out of reach. A
+  notice states the sample and the error at 95% confidence. For the exact most
+  central nodes use `closeness_top_k`.
+
+### Changed
+
+- **Ursa Shell in the browser is the latest release** (URSA-56).
+  shell.ursagraph.dev was built from main; it now has the page and the engine
+  of the newest release, moves to the next one when it is made, and names its
+  own version in the banner. So what you try there is what you can install.
+- **A call that is given no node says so** (URSA-244), as one without `seeds`
+  did: `source`, `target`, `nodes`, `pairs` and `communities` that are NULL, an
+  empty list or a query that returns no ids. The functions are `distances`,
+  `shortest_path`, `k_shortest_paths`, `all_shortest_paths`, `max_flow`,
+  `max_flow_edges`, `min_cut`, `node_connectivity`, `min_node_cut`,
+  `earliest_arrival`, `betweenness_subset`, `edge_betweenness_subset`,
+  `group_betweenness`, `induced_edges`, `find_cycle` (a query for its optional
+  `source`), `node_similarity` and `community_stats`. `induced_edges` also says
+  when none of its ids is a node. The results are as they were.
+- **A notice that the calls of one `LATERAL` join, or of one `partition =>`,
+  would repeat is said once** (URSA-244).
+- **`SELECT * FROM random_walk(...)` has a fourth column, `start`**, after
+  `walk_id, step, id`. A query that names its columns is unaffected; one that
+  takes `*` into a table, a `UNION` or a fixed schema needs the column added, or
+  the three it had named.
+- **`tol => 0` is a fixed number of iterations, without a notice**: `pagerank(g,
+  max_iter => 10, tol => 0)` is ten rounds, as asked, and no longer says that it
+  did not converge. Also `personalized_pagerank`, `eigenvector`, `hits` and
+  `katz` (which still says when its scores grow without bound).
+- **A default memory limit** (URSA-231). A session's SQL operators hold at most
+  80% of the memory there is (the machine's, or less where a container or
+  `ulimit -v` allows less), as in DuckDB. A `GROUP BY`, a sort or a shared CTE
+  that needs more spills to disk, where a large `GROUP BY` could abort the
+  process; a join well past the limit is an error that names the setting. `SET
+  datafusion.runtime.memory_limit` changes the limit and `RESET` goes back to
+  the default. Graph indexes and algorithms do not count towards it. Windows
+  and the browser have no default limit.
+- **An index with more than 2 GiB of string node ids is stored in format
+  version 8** (URSA-45), which earlier versions cannot read: one that opens the
+  database for writing removes that index. All other indexes are still written
+  as version 7.
+- **`fiedler` may return another, equally valid vector** on a graph whose
+  lowest Laplacian eigenvalue is repeated, such as a square grid (URSA-211).
+
+### Performance
+
+- **A repeated algorithm call is not computed again** (URSA-99). A session
+  keeps the numeric results of recent algorithm calls in memory, so a second
+  `pagerank(g)`, or a query that reads the same call twice, is answered from
+  the first. The same call means the same graph, function and arguments, weight
+  and seed included, and a data file that changes drops them. They take at most
+  `ursa.result_cache_limit` (512 MiB) together, least recently used first out;
+  `SET ursa.result_cache = false` turns it off. `describe(g)` has a new last
+  column, `result_cache_bytes`. Functions with a row per edge, `fastrp`,
+  traversals, and calls with `exclude`, node values or labels are always
+  computed.
+- **`personalized_pagerank` runs on every core and no longer copies the edges**
+  (URSA-236): about 4 times faster on 4 cores on a graph of 50M edges, with
+  less than half the working memory and the same scores to the last bit.
+- **`label_propagation` is faster and needs less memory** (URSA-234): on
+  LiveJournal (69M edges, 4 cores) 9.4 s instead of 15.8 s, and 0.42 GB instead
+  of 0.67 GB. Labels are unchanged.
+- **`leiden` is 16 to 28% faster on four cores** (URSA-202), with identical
+  communities.
+- **`local_bridges` is about four times faster on large graphs with few
+  triangles** (URSA-208): 10 s instead of 37 s on a uniform random graph of 1M
+  nodes and 10M edges.
+- **Brokerage measures on graphs with large hubs** (URSA-208). `effective_size`
+  with weights takes less than half the CPU time, `local_efficiency` about 30%
+  less and `constraint` 15 to 25% less, with the same results to the bit. The
+  weighted `effective_size` uses about a third more memory at its peak on such
+  graphs.
+- **Spectral, spread and hierarchy measures** (URSA-211, URSA-212).
+  `algebraic_connectivity` and `fiedler` take 4 to 25 times less on grids and
+  paths; `cascade`, `sir` and `influence_maximization` are 5 to 7 times faster,
+  with the same results for a seed; exact `reaching_centrality` on a graph
+  without cycles is about 1.5 times faster.
+- **Building a graph index and running an algorithm in one query takes less
+  memory** (URSA-231). The peak of a build of 32M edges with string ids is
+  about 15% lower, that of a weighted build about 40%, and that of weighted
+  `distances` right after a build about 40%.
+- **Cross joins with a small table** (URSA-231). A cross join holds its smaller
+  side in memory when no column of the larger one is used, and, under an
+  aggregate, when the other side is one row and the size of the larger is not
+  known, as for a graph function: a million rows by one row takes 0.01 s
+  instead of 1.6 s.
 
 ### Fixed
 
-- **Queries over remote files in the Ursa Shell in a browser no longer fetch
-  the same small files again and again.** The browser engine had no cache, so a
-  query that opens a graph many times sent thousands of requests; the airlines
-  example about towns cut off when a hub closes took about three minutes. It
-  now keeps remote files of up to 8 MiB in memory, 128 MiB at most, until the
-  page is closed, and asks for each file's size and ETag once per statement.
-  The command-line tool already had a cache on disk; 0.17.1 changes nothing
-  else in it.
+- **A graph drawing stopped by the next one closed that next graph.** In the
+  Console and the shell's graph pane, starting a drawing while another was
+  still being drawn could close the pane and the newer graph's tab in the
+  session. A stopped drawing now leaves the pane alone, and closing a tab
+  whose drawing is still on its way closes its graph tab too.
+- **A CTE read more than once is one table** (URSA-233, URSA-227). A `WITH`
+  query holding `random()`, `uuid()` or another volatile function was evaluated
+  again at each reference, so `WITH l AS (SELECT random() AS r) SELECT a.r =
+  b.r FROM l a, l b` could be false. Such a CTE, and one holding a graph
+  algorithm or traversal, is now evaluated once and shared. `AS MATERIALIZED`
+  shares any CTE except a recursive one, and `AS NOT MATERIALIZED` keeps it
+  inline. Shared rows count against the memory limit and spill to disk.
+- **Graphs with more than 2 GiB of string node ids** (URSA-45) build, store,
+  load and answer queries, where the build failed. The browser build cannot
+  open such an index, and says so.
+- **`trophic_level` converges on long two-way chains and grids** (URSA-211),
+  where it stopped at `max_iter` with levels far too low.
+- **Queries over remote files in the browser no longer fetch the same small
+  files again and again.** The browser engine had no cache, so a query that
+  opens a graph many times sent thousands of requests, and the airlines example
+  about towns cut off when a hub closes took about three minutes. It now keeps
+  remote files of up to 8 MiB in memory, 128 MiB at most, until the page is
+  closed, and asks for each file's size and ETag once per statement.
 
 ## [0.17.0] — 2026-12-25
 

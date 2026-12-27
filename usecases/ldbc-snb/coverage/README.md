@@ -1,7 +1,10 @@
 # Coverage: which LDBC SNB reads Ursa runs
 
-Measured with `ursa 0.17.0-dev (e00425e16)` on the committed sample, which is
-LDBC's own synthetic test data (222 persons, 8,142 messages).
+Measured on the committed sample, which is LDBC's own synthetic test data (222
+persons, 8,142 messages), and at scale factor 1 (10,295 persons, 2,860,664
+messages). `gaps.toml` and the scale factor 1 figures are from `ursa 0.17.0-dev
+(579b96504)`; the figures in the two tables are from the sample, with
+`e00425e16`.
 
 "Runs" is strict here. The query in [`../queries`](../queries) returns, in
 order, the same rows as a plain-SQL version run in DuckDB, and that version
@@ -96,22 +99,88 @@ them all and says which still behave as recorded.
 | 10 | A cheapest path in the pattern | missing | URSA-34, out of scope there | IC14 v2, BI15, BI19, BI20 |
 | 11 | A quantified edge over two edge labels | missing | GitHub 412 | IC12 |
 | 12 | `IN` or `EXISTS` as a value in the SELECT list | missing | URSA-179 | IC7 |
+| 13 | A join of joins waits for ever when some partitions of its small side are empty | bug | none found | BI10 |
+| 14 | `IN (SELECT ...)` on the start of a pattern joins node tables first; `= (SELECT ...)` does not | planning | related to URSA-79 | IC4, IC6, IC7, IC12, BI10 |
+
+**Closed since.** On `ursa 0.17.0-dev (3337baceb)`, which has the fixes of 24
+and 25 December 2026, eight of the fourteen no longer behave as recorded and
+are out of `gaps.toml`, which now holds the other six. Gaps 3, 5, 6 and 12 run.
+Gap 13 is fixed: its plain SQL answered five times out of five, and BI10
+answered and matched DuckDB on all three lines of LDBC's parameters that hung
+(3, 10 and 14) at scale factor 1. For gaps 1, 2 and 14 the plan no longer has
+a cross join; the times and memory in this file were not measured again, and
+the committed queries still carry their rewrites.
 
 A read can touch a gap and still be a "yes" above: its first form was already
 written around the gap (gap 4), or the gap costs little at this size (IC2).
 
-## DuckPGQ
+## What scale factor 1 showed
 
-Every DuckPGQ cell is **unsupported here**: DuckDB 2.0.1 could not download
-the extension (the exact error is in [`../compare/README.md`](../compare/README.md)).
-The SQL is written for the reads marked below and has never run on DuckPGQ.
-It does run on Ursa, with the same answers.
+Every process had 4.5 GB. Times are rough, from a shared machine.
 
-| Reads | DuckPGQ |
-|---|---|
-| IC1 to IC13; BI3, 5, 7, 9, 10, 11, 14, 17, 18 | SQL written, unsupported here |
-| IC14 v1 | no SQL written: it needs every shortest path |
-| IC14 v2; BI15, 19, 20 | no SQL written: they need a cheapest path |
+**Queries that passed on the sample and failed here.** The forms are in
+[`sample-only/`](sample-only); [`../queries`](../queries) has what replaced them.
+
+| Read | Passed form at scale factor 1 | Committed form now |
+|---|---|---|
+| IC3 | 47 to 52 s, 1.8 s before the graph's index is stored (below) | 1.4 s, 0.5 GB |
+| IC4 | Out of memory | 0.8 s, 0.3 GB |
+| IC12 | Out of memory | 1.6 s, 0.5 GB |
+| BI10 | Out of memory | 1.3 s, 0.4 GB, when it does not hang (below) |
+| BI17 | Out of memory | 6.0 s, 0.7 GB |
+
+IC4, IC12, BI10 and BI17 each had a pattern that visits messages and tags, and
+gap 1 or 2 pairs whole node tables. IC3 kept a one-row table of dates and
+countries outside the pattern, so 1.3 million rows met it in a nested loop.
+
+**One word decides (gap 14).** The first forms of IC4, IC6, IC12 and BI10 run
+out of memory. With `= (SELECT ...)` in place of `IN (SELECT ...)` on the start
+person they run, with the right answers: see [`scalar-form/`](scalar-form).
+
+| Read | First form, `IN` | First form, `=` | Committed form |
+|---|---|---|---|
+| IC4 | Out of memory | 0.3 s | 0.8 s |
+| IC6 | Out of memory | 0.5 s | 1.2 s |
+| IC7, start in the pattern | Out of memory | 0.4 s | 8 to 10 s |
+| IC12 | Out of memory | 0.4 s | 2.0 s |
+| BI10 | Out of memory | 12.5 s | 1.3 s |
+| IC3 | Out of memory | Out of memory | 1.4 s |
+
+IC7's committed form joins `params` outside the pattern. The pattern then makes
+1.87 million rows, with their text, of which the join keeps 60.
+
+**A deadlock (gap 13).** BI10 with LDBC's parameter lines 3, 10 and 14 never
+finishes. On line 3 it hung in 5 of 6 runs and answered in 2.5 s once. The plan
+is the same as for line 1, which always answered. It never hung with
+`SET datafusion.optimizer.enable_join_dynamic_filter_pushdown = false`, nor with
+one or two partitions.
+
+**A stored index can slow a query.** Once Ursa has stored the graph's index, the
+same query is planned with other joins: most build one whole side in memory
+instead of splitting both. Over the 29 queries most got a little faster. IC7 went
+from 2.6 s to 8.7 s, and the old form of IC3 from 1.8 s to 47 s.
+
+## Ursa, DuckPGQ and plain SQL
+
+Every form that ran gave the same answer in all engines, on the sample and at
+scale factor 1. Times are in
+[`../reports`](../reports/2026-12-25-cloud-4cpu-16gb-mid-0.17.0-dev-compare.md).
+
+| Read | Ursa | DuckPGQ | DuckDB, plain SQL |
+|---|---|---|---|
+| IC1, 2, 5, 9, 10, 11 | Pattern | Pattern | Yes |
+| IC3, 4, 6, 7, 8, 12, 13 | Pattern, rewritten | Pattern | Yes |
+| IC14 v1 | Pattern, rewritten | No: `ALL SHORTEST has not been implemented yet` | Yes, recursive |
+| IC14 v2 | Function | No cheapest path | Yes, recursive |
+| BI5, 7, 14, 18 | Pattern | Pattern | Yes |
+| BI11 | Pattern | Pattern; the first form runs out of memory at scale factor 1 | Yes |
+| BI3, 9 | Pattern | Pattern, threads in plain SQL | Yes, recursive |
+| BI10 | Pattern, rewritten; can hang | Pattern | Yes, recursive |
+| BI17 | Pattern, rewritten | Pattern, threads in plain SQL | Yes, recursive |
+| BI15, 19, 20 | Function | No cheapest path | Yes, recursive |
+
+DuckPGQ's queries started from Ursa's rewritten ones, so its column does not say
+which of its first forms would have run.
 
 ## Check it again
 

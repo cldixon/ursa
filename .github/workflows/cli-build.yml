@@ -200,7 +200,7 @@ jobs:
           # The console's own page, not the shell's.
           grep -q 'content="socket"' console.html
           grep -q '<title>Ursa Console</title>' console.html
-          grep -q 'src="/console/console.js"' console.html
+          grep -q 'src="/console/demos.js"' console.html
 
       - name: Package
         shell: bash

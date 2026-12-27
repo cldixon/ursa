@@ -21,8 +21,10 @@
 //! enough for a random graph or a social network, whose gap is wide: some 20
 //! to 70 iterations at a million nodes. On a grid or a path the gap closes
 //! with size (about 4,000 iterations on 1000 x 1000), so a sparse graph, or
-//! one that has not converged after [`PATIENCE`] iterations, gets an
-//! aggregation [`Multigrid`]: about 80 there.
+//! one that after [`PATIENCE`] iterations looks to need many more, gets a
+//! smoothed aggregation [`Multigrid`]: about 16 there. It works in `f32`, and
+//! the directions it gives are kept so; the vectors and all that is measured
+//! on them are `f64`.
 //!
 //! **Convergence.** `|L x - a x| <= tol * a` for the unit vector `x` and its
 //! Rayleigh quotient `a`. Then an eigenvalue lies within `tol * a` of `a` (in
@@ -30,11 +32,17 @@
 //! about `tol * a / gap` of its eigenvector. Where `a` is so small beside the
 //! largest degree that doubles cannot get there, as near as they can.
 //!
+//! **Repeated eigenvalues.** On a square grid, a cycle or a star the lowest
+//! eigenvalue belongs to a space of vectors. The value is what it is; the
+//! vector is some unit vector of that space, fixed by the seed, and another
+//! seed, or another version of this solver, may give another.
+//!
 //! **Determinism.** Node `v`'s start values come from a stream keyed by the
 //! seed and `v`'s original number; a node's sum runs in slot order, and a sum
 //! over the nodes by chunks of [`CHUNK`], added in order. So the result is the
 //! same to the bit on any number of threads.
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 use super::components::connected_components_weak;
@@ -61,14 +69,14 @@ type Row = [f64; B];
 
 /// The nodes one task sums: fixed, so a sum's order is the same on any
 /// number of threads.
-const CHUNK: usize = 1 << 13;
+const CHUNK: usize = 1 << 11;
 
 /// Up to this many nodes the problem is solved whole, by [`symmetric_eigen`].
 const SMALL: usize = 32;
 
 /// The Laplacian of a connected simple graph.
 struct Laplacian {
-    adj: UndirectedCsr,
+    adj: Arc<UndirectedCsr>,
     /// One per slot, or `None` when every edge weighs 1.
     weights: Option<Vec<f64>>,
     /// Each node's weighted degree.
@@ -88,7 +96,7 @@ impl Laplacian {
                 None => *d = span(v).len() as f64,
             });
         Laplacian {
-            adj,
+            adj: Arc::new(adj),
             weights,
             degree,
         }
@@ -98,21 +106,41 @@ impl Laplacian {
         self.degree.len()
     }
 
+    /// Node `v`'s slots.
+    #[inline(always)]
+    fn span(&self, v: usize) -> std::ops::Range<usize> {
+        self.adj.offsets[v] as usize..self.adj.offsets[v + 1] as usize
+    }
+
+    /// Slot `k`'s weight.
+    #[inline(always)]
+    fn weight(&self, k: usize) -> f64 {
+        self.weights.as_ref().map_or(1.0, |w| w[k])
+    }
+
+    /// Whether slot `k` of node `v` is at least a quarter of the heaviest at
+    /// both its ends.
+    fn strong(&self, heaviest: &Option<Vec<f64>>, v: usize, k: usize) -> bool {
+        heaviest.as_ref().is_none_or(|most| {
+            4.0 * self.weight(k) >= most[v].max(most[self.adj.targets[k] as usize])
+        })
+    }
+
     /// `y = L x`. Each node sums its differences from its neighbours, which
     /// loses less than `degree * x - sum` when neighbours differ little.
-    fn apply(&self, blocks: &Blocks, x: &[Row], y: &mut [Row]) {
+    fn apply<T: Copy + Into<f64> + Sync>(&self, blocks: &Blocks, x: &[[T; B]], y: &mut [Row]) {
         blocks.for_each_mut(y, |nodes, y| {
             for (v, y) in nodes.zip(y) {
                 let span = self.adj.offsets[v] as usize..self.adj.offsets[v + 1] as usize;
                 let near = &self.adj.targets[span.clone()];
-                let here = x[v];
+                let here = x[v].map(Into::into);
                 let mut sum = [0.0; B];
                 match &self.weights {
                     None => {
                         for &u in near {
                             let there = &x[u as usize];
                             for j in 0..B {
-                                sum[j] += here[j] - there[j];
+                                sum[j] += here[j] - there[j].into();
                             }
                         }
                     }
@@ -120,7 +148,7 @@ impl Laplacian {
                         for (&u, &w) in near.iter().zip(&w[span]) {
                             let there = &x[u as usize];
                             for j in 0..B {
-                                sum[j] += w * (here[j] - there[j]);
+                                sum[j] += w * (here[j] - there[j].into());
                             }
                         }
                     }
@@ -148,70 +176,51 @@ impl Laplacian {
         // Each edge is seen from both its ends.
         parts.collect::<Vec<f64>>().iter().sum::<f64>() / 2.0
     }
-
-    /// `r = b - L x`.
-    fn residual(&self, blocks: &Blocks, b: &[Row], x: &[Row], r: &mut [Row]) {
-        self.apply(blocks, x, r);
-        blocks.for_each_mut(r, |nodes, r| {
-            for (r, b) in r.iter_mut().zip(&b[nodes]) {
-                (0..B).for_each(|j| r[j] = b[j] - r[j]);
-            }
-        });
-    }
 }
+
+/// A row of the vectors that need no more digits: the search directions, and
+/// all that [`Multigrid`] does to find them. Half the memory to go through is
+/// most of the time.
+type Short = [f32; B];
 
 /// A `B x B` matrix.
 type Small = [[f64; B]; B];
 
-/// `a^T b`, summed by chunks in node order.
-fn gram(a: &[Row], b: &[Row]) -> Small {
-    let parts: Vec<Small> = a
-        .par_chunks(CHUNK)
-        .zip(b.par_chunks(CHUNK))
-        .map(|(a, b)| {
-            let mut sum = [[0.0; B]; B];
-            for (a, b) in a.iter().zip(b) {
-                for i in 0..B {
-                    for j in 0..B {
-                        sum[i][j] += a[i] * b[j];
-                    }
-                }
-            }
-            sum
-        })
+/// `sum += a^T b` for a row of each.
+#[inline(always)]
+fn outer(sum: &mut Small, a: &Row, b: &Row) {
+    for i in 0..B {
+        for j in 0..B {
+            sum[i][j] += a[i] * b[j];
+        }
+    }
+}
+
+/// The sum of `part` over the chunks of `n` nodes, in order.
+fn over_chunks<const K: usize>(
+    n: usize,
+    part: impl Fn(std::ops::Range<usize>) -> [Small; K] + Sync + Send,
+) -> [Small; K] {
+    let parts: Vec<_> = (0..n.div_ceil(CHUNK))
+        .into_par_iter()
+        .map(|c| part(c * CHUNK..((c + 1) * CHUNK).min(n)))
         .collect();
-    let mut total = [[0.0; B]; B];
+    total(parts)
+}
+
+fn total<const K: usize>(parts: Vec<[Small; K]>) -> [Small; K] {
+    let mut total = [[[0.0; B]; B]; K];
     for part in parts {
-        for i in 0..B {
-            for j in 0..B {
-                total[i][j] += part[i][j];
-            }
+        for (total, part) in total
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .zip(part.iter().flatten().flatten())
+        {
+            *total += part;
         }
     }
     total
-}
-
-/// The mean of each vector.
-fn means(x: &[Row]) -> Row {
-    let parts: Vec<Row> = x
-        .par_chunks(CHUNK)
-        .map(|x| {
-            let mut sum = [0.0; B];
-            for row in x {
-                for j in 0..B {
-                    sum[j] += row[j];
-                }
-            }
-            sum
-        })
-        .collect();
-    let mut total = [0.0; B];
-    for part in parts {
-        for j in 0..B {
-            total[j] += part[j];
-        }
-    }
-    total.map(|t| t / x.len() as f64)
 }
 
 /// The eigenvalues, ascending, of the symmetric `n x n` matrix `a`, and its
@@ -287,55 +296,212 @@ impl Pair {
             lv: vec![[0.0; B]; n],
         }
     }
+
+    fn part(&self, at: std::ops::Range<usize>) -> (&[Row], &[Row]) {
+        (&self.v[at.clone()], &self.lv[at])
+    }
 }
 
-/// `S^T S` and `S^T L S` of the basis `S = [x w p]`, `M x M` each.
-fn projected(x: &Pair, w: &Pair, p: &Pair) -> (Vec<f64>, Vec<f64>) {
-    let part = |c: usize| {
-        let at = c * CHUNK..((c + 1) * CHUNK).min(x.v.len());
-        let (mut g, mut a) = ([[0.0; M]; M], [[0.0; M]; M]);
-        for v in at {
-            let row = |a: &[Row], b: &[Row], c: &[Row]| -> [f64; M] {
-                let mut out = [0.0; M];
-                out[..B].copy_from_slice(&a[v]);
-                out[B..2 * B].copy_from_slice(&b[v]);
-                out[2 * B..].copy_from_slice(&c[v]);
-                out
-            };
-            let s = row(&x.v, &w.v, &p.v);
-            let ls = row(&x.lv, &w.lv, &p.lv);
-            for i in 0..M {
-                for j in 0..M {
-                    g[i][j] += s[i] * s[j];
-                    a[i][j] += s[i] * ls[j];
-                }
+/// The search space `S = [x w p]`: the vectors, the directions to correct them
+/// in and the last steps.
+struct Basis {
+    x: Pair,
+    w: Vec<Short>,
+    lw: Vec<Row>,
+    p: Pair,
+    /// The residuals `L x - x theta`, scaled.
+    r: Vec<Short>,
+}
+
+/// What [`Basis::advance`] sums up: `x^T x`, `x^T p`, `p^T p`, the same with
+/// `L` between, and on a diagonal the squares of the residuals.
+type Kept = [Small; 7];
+
+/// Coefficients over the basis, by row, and what is added to every entry.
+struct Mix {
+    of: [Row; M],
+    all: Row,
+}
+
+impl Mix {
+    #[inline(always)]
+    fn row(&self, x: &Row, w: &Row, p: &Row, all: &Row) -> Row {
+        let mut sum = *all;
+        for i in 0..B {
+            for (j, sum) in sum.iter_mut().enumerate() {
+                *sum +=
+                    x[i] * self.of[i][j] + w[i] * self.of[B + i][j] + p[i] * self.of[2 * B + i][j];
             }
         }
-        (g, a)
-    };
-    let parts: Vec<_> = (0..x.v.len().div_ceil(CHUNK))
-        .into_par_iter()
-        .map(part)
-        .collect();
-    let (mut g, mut a) = (vec![0.0; M * M], vec![0.0; M * M]);
-    for (pg, pa) in parts {
-        for i in 0..M {
-            for j in 0..M {
-                g[i * M + j] += pg[i][j];
-                // Symmetric but for rounding.
-                a[i * M + j] += 0.5 * pa[i][j];
-                a[j * M + i] += 0.5 * pa[i][j];
-            }
+        sum
+    }
+}
+
+/// The products of [`Kept`] over a chunk, and its residuals.
+fn keep(x: (&[Row], &[Row]), p: (&[Row], &[Row]), theta: &Row, unit: f64, r: &mut [Short]) -> Kept {
+    let mut sum = [[[0.0; B]; B]; 7];
+    let mut squares = [0.0; B];
+    for (k, r) in r.iter_mut().enumerate() {
+        let (x, lx, p, lp) = (&x.0[k], &x.1[k], &p.0[k], &p.1[k]);
+        outer(&mut sum[0], x, x);
+        outer(&mut sum[1], x, p);
+        outer(&mut sum[2], p, p);
+        outer(&mut sum[3], x, lx);
+        outer(&mut sum[4], x, lp);
+        outer(&mut sum[5], p, lp);
+        for j in 0..B {
+            let left = lx[j] - x[j] * theta[j];
+            squares[j] += left * left;
+            r[j] = (left * unit) as f32;
         }
     }
-    (g, a)
+    (0..B).for_each(|j| sum[6][j][j] = squares[j]);
+    sum
+}
+
+impl Basis {
+    fn n(&self) -> usize {
+        self.r.len()
+    }
+
+    /// The products and residuals of what is there.
+    fn measure(&mut self, theta: &Row, unit: f64) -> Kept {
+        let (x, p) = (&self.x, &self.p);
+        let parts = self.r.par_chunks_mut(CHUNK).enumerate().map(|(c, r)| {
+            let at = c * CHUNK..c * CHUNK + r.len();
+            let (x, p) = (x.part(at.clone()), p.part(at));
+            keep(x, p, theta, unit, r)
+        });
+        total(parts.collect())
+    }
+
+    /// Replaces `x` and `p` by their mixes of the basis, images too, and
+    /// measures them, chunk by chunk.
+    fn advance(&mut self, mix: &[Mix; 2], theta: &Row, unit: f64) -> Kept {
+        let (w, lw) = (&self.w, &self.lw);
+        let (x, p) = (&mut self.x, &mut self.p);
+        let parts =
+            x.v.par_chunks_mut(CHUNK)
+                .zip(x.lv.par_chunks_mut(CHUNK))
+                .zip(p.v.par_chunks_mut(CHUNK).zip(p.lv.par_chunks_mut(CHUNK)))
+                .zip(self.r.par_chunks_mut(CHUNK))
+                .enumerate()
+                .map(|(c, (((x, lx), (p, lp)), r))| {
+                    let at = c * CHUNK..c * CHUNK + r.len();
+                    for ((x, p), w) in x.iter_mut().zip(p.iter_mut()).zip(&w[at.clone()]) {
+                        let w = w.map(f64::from);
+                        let next = [0, 1].map(|i: usize| mix[i].row(x, &w, p, &mix[i].all));
+                        [*x, *p] = next;
+                    }
+                    for ((x, p), w) in lx.iter_mut().zip(lp.iter_mut()).zip(&lw[at]) {
+                        let next = [0, 1].map(|i: usize| mix[i].row(x, w, p, &[0.0; B]));
+                        [*x, *p] = next;
+                    }
+                    keep((x, lx), (p, lp), theta, unit, r)
+                });
+        total(parts.collect())
+    }
+
+    /// Takes from `w` its mean and its parts along `x` and `p`.
+    fn deflate(&mut self) {
+        let (x, p) = (&self.x.v, &self.p.v);
+        let [xw, pw, [sums, ..]] = over_chunks(self.r.len(), |at| {
+            let mut sum = [[[0.0; B]; B]; 3];
+            for v in at {
+                let w = self.w[v].map(f64::from);
+                outer(&mut sum[0], &x[v], &w);
+                outer(&mut sum[1], &p[v], &w);
+                (0..B).for_each(|j| sum[2][0][j] += w[j]);
+            }
+            sum
+        });
+        let mean = sums.map(|s| s / self.r.len() as f64);
+        self.w.par_iter_mut().enumerate().for_each(|(v, w)| {
+            for j in 0..B {
+                let along = |i: usize| x[v][i] * xw[i][j] + p[v][i] * pw[i][j];
+                w[j] = (f64::from(w[j]) - mean[j] - (0..B).map(along).sum::<f64>()) as f32;
+            }
+        });
+    }
+
+    /// The Rayleigh-Ritz step over the basis, the products of its `x` and `p`
+    /// being `kept`: what gives the next `x` and `p`, and the eigenvalues; and
+    /// whether that is to be trusted. It is not where next to nothing of a
+    /// `w` is new, unless [`Basis::deflate`] leaves only that.
+    fn step(&self, kept: &Kept) -> ([Mix; 2], Row, bool) {
+        let (x, p) = (&self.x.v, &self.p.v);
+        let [xw, ww, pw, xlw, wlw, plw, [sums, ..]] = over_chunks(self.n(), |at| {
+            let mut sum = [[[0.0; B]; B]; 7];
+            for v in at {
+                let (w, lw) = (self.w[v].map(f64::from), &self.lw[v]);
+                outer(&mut sum[0], &x[v], &w);
+                outer(&mut sum[1], &w, &w);
+                outer(&mut sum[2], &p[v], &w);
+                outer(&mut sum[3], &x[v], lw);
+                outer(&mut sum[4], &w, lw);
+                outer(&mut sum[5], &p[v], lw);
+                (0..B).for_each(|j| sum[6][0][j] += w[j]);
+            }
+            sum
+        });
+        let mean = sums.map(|s| s / self.n() as f64);
+        let [xx, xp, pp, xlx, xlp, plp, _] = kept;
+        // `w` is first rid of its mean and its parts along `x` and `p`, on
+        // paper: this column of `t` says how.
+        let mut t = vec![0.0; M * M];
+        (0..M).for_each(|i| t[i * M + i] = 1.0);
+        for i in 0..B {
+            for j in 0..B {
+                t[i * M + B + j] = -xw[i][j];
+                t[(2 * B + i) * M + B + j] = -pw[i][j];
+            }
+        }
+        let flat = |upper: [[&Small; 3]; 3]| -> Vec<f64> {
+            let mut m = vec![0.0; M * M];
+            for i in 0..M {
+                for j in 0..M {
+                    let (r, c) = (i.min(j), i.max(j));
+                    let one = |r: usize, c: usize| upper[r / B][c / B][r % B][c % B];
+                    m[i * M + j] = match r / B == c / B {
+                        true => 0.5 * (one(r, c) + one(c, r)),
+                        false => one(r, c),
+                    };
+                }
+            }
+            // t^T m t
+            let half: Vec<f64> = (0..M * M)
+                .map(|k| (0..M).map(|i| m[k / M * M + i] * t[i * M + k % M]).sum())
+                .collect();
+            (0..M * M)
+                .map(|k| (0..M).map(|i| t[i * M + k / M] * half[i * M + k % M]).sum())
+                .collect()
+        };
+        let turned =
+            |m: &Small| -> Small { std::array::from_fn(|i| std::array::from_fn(|j| m[j][i])) };
+        let centred: Small =
+            std::array::from_fn(|i| std::array::from_fn(|j| ww[i][j] - sums[i] * mean[j]));
+        let (wp, wlp) = (turned(&pw), turned(&plw));
+        // Only what is on or above the diagonal is read.
+        let g = flat([[xx, &xw, xp], [xx, &centred, &wp], [xx, xx, pp]]);
+        let a = flat([[xlx, &xlw, xlp], [xx, &wlw, &wlp], [xx, xx, plp]]);
+        let sound = (0..B).all(|j| g[(B + j) * (M + 1)] >= 1e-6 * ww[j][j]);
+        let (cx, cp, theta) = ritz(&g, &a);
+        let mix = [cx, cp].map(|c| {
+            let of = std::array::from_fn(|i| {
+                std::array::from_fn(|j| (0..M).map(|k| t[i * M + k] * c[k][j]).sum())
+            });
+            let all = std::array::from_fn(|j| -(0..B).map(|k| mean[k] * c[B + k][j]).sum::<f64>());
+            Mix { of, all }
+        });
+        (mix, theta, sound)
+    }
 }
 
 /// The Rayleigh-Ritz step: the coefficients over the basis of the `B` lowest
 /// eigenvectors of `a` in it (`x`), and of the steps that led there, made
 /// orthonormal to them and each other (`p`); `M x B` each, by row.
 /// Directions of the basis that depend on the others are dropped.
-fn ritz(g: &[f64], a: &[f64]) -> ([Row; M], [Row; M]) {
+fn ritz(g: &[f64], a: &[f64]) -> ([Row; M], [Row; M], Row) {
     // Scaled to a unit diagonal, then whitened.
     let mut d = [0.0; M];
     for i in 0..M {
@@ -364,7 +530,7 @@ fn ritz(g: &[f64], a: &[f64]) -> ([Row; M], [Row; M]) {
             white[c * k + r] = sum;
         }
     }
-    let (_, y) = symmetric_eigen(white, k);
+    let (values, y) = symmetric_eigen(white, k);
     let over = |z: &dyn Fn(usize) -> f64, i: usize| -> f64 {
         d[i] * (0..k).map(|c| t(i, c) * z(c)).sum::<f64>()
     };
@@ -407,55 +573,18 @@ fn ritz(g: &[f64], a: &[f64]) -> ([Row; M], [Row; M]) {
             steps.push(z);
         }
     }
-    (cx, cp)
-}
-
-/// `x`, `p` = the basis `[x w p]` times `cx`, `cp`, images too.
-fn recombine(x: &mut Pair, w: &Pair, p: &mut Pair, cx: &[Row; M], cp: &[Row; M]) {
-    let both = [(&mut x.v, &w.v, &mut p.v), (&mut x.lv, &w.lv, &mut p.lv)];
-    for (x, w, p) in both {
-        x.par_chunks_mut(CHUNK)
-            .zip(p.par_chunks_mut(CHUNK))
-            .zip(w.par_chunks(CHUNK))
-            .for_each(|((x, p), w)| {
-                for ((x, p), w) in x.iter_mut().zip(p).zip(w) {
-                    let (mut nx, mut np) = ([0.0; B], [0.0; B]);
-                    for i in 0..B {
-                        for j in 0..B {
-                            nx[j] +=
-                                x[i] * cx[i][j] + w[i] * cx[B + i][j] + p[i] * cx[2 * B + i][j];
-                            np[j] +=
-                                x[i] * cp[i][j] + w[i] * cp[B + i][j] + p[i] * cp[2 * B + i][j];
-                        }
-                    }
-                    (*x, *p) = (nx, np);
-                }
-            });
-    }
-}
-
-/// Takes from `w` its mean and its parts along `x` and `p`.
-fn deflate(w: &mut [Row], x: &[Row], p: &[Row]) {
-    let (mean, wx, wp) = (means(w), gram(x, w), gram(p, w));
-    w.par_chunks_mut(CHUNK)
-        .zip(x.par_chunks(CHUNK))
-        .zip(p.par_chunks(CHUNK))
-        .for_each(|((w, x), p)| {
-            for ((w, x), p) in w.iter_mut().zip(x).zip(p) {
-                for j in 0..B {
-                    let mut along = mean[j];
-                    for i in 0..B {
-                        along += x[i] * wx[i][j] + p[i] * wp[i][j];
-                    }
-                    w[j] -= along;
-                }
-            }
-        });
+    let value = |j: usize| values.get(j).copied().unwrap_or(0.0);
+    (cx, cp, std::array::from_fn(value))
 }
 
 /// The smoother's damping: below 1, what keeps it a contraction on every
 /// Laplacian.
 const DAMPING: f64 = 2.0 / 3.0;
+
+/// The two steps of the smoother where the graph is sparse, each times
+/// [`DAMPING`]: the Chebyshev polynomial for what lies between 0.4 and 2, the
+/// most there is, of the Laplacian over the degrees.
+const STEPS: [f32; 2] = [2.3648, 0.8495];
 
 /// A graph whose coarser one would have more than this share of its nodes is
 /// not coarsened further.
@@ -465,98 +594,338 @@ const STALLED: f64 = 0.8;
 /// grids, roads, trees.
 const SPARSE: usize = 8;
 
-/// The iterations any other graph is given to converge without one. A random
-/// graph does, and its coarser graphs would be nearly as large as itself.
-const PATIENCE: u32 = 100;
+/// Any other graph is first given this many iterations without one. A random
+/// graph converges, and its coarser graphs would be nearly as large as itself.
+const PATIENCE: u32 = 30;
+
+/// From then on it gets one once it looks to need this many more, or has had
+/// [`TOO_MANY`].
+const PATIENT: f64 = 80.0;
+const TOO_MANY: u32 = 100;
+
+/// A sparse matrix by row.
+struct Sparse {
+    offsets: Vec<u64>,
+    targets: Vec<u32>,
+    values: Vec<f32>,
+}
+
+impl Sparse {
+    fn row(&self, i: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let span = self.offsets[i] as usize..self.offsets[i + 1] as usize;
+        let targets = self.targets[span.clone()].iter().map(|&t| t as usize);
+        targets.zip(self.values[span].iter().copied())
+    }
+
+    fn slots(&self) -> usize {
+        self.targets.len()
+    }
+
+    /// Row `i` times `x`, on top of `sum`.
+    #[inline]
+    fn add_row(&self, i: usize, x: &[Short], mut sum: Short) -> Short {
+        for (t, w) in self.row(i) {
+            let x = &x[t];
+            for j in 0..B {
+                sum[j] += w * x[j];
+            }
+        }
+        sum
+    }
+
+    /// The rows `part` gives for each of `blocks`, in order: their lengths,
+    /// targets and values.
+    fn of_parts(
+        blocks: &Blocks,
+        part: impl Fn(std::ops::Range<usize>, &mut Rows) + Sync + Send,
+    ) -> (Vec<u64>, Vec<u32>, Vec<f64>) {
+        let parts = blocks.map(|nodes| {
+            let mut rows = Rows::default();
+            part(nodes, &mut rows);
+            rows
+        });
+        let slots = parts.iter().map(|p| p.targets.len()).sum();
+        let mut offsets = Vec::with_capacity(parts.iter().map(|p| p.ends.len()).sum::<usize>() + 1);
+        offsets.push(0u64);
+        let (mut targets, mut values) = (Vec::with_capacity(slots), Vec::with_capacity(slots));
+        for p in parts {
+            let before = targets.len() as u64;
+            offsets.extend(p.ends.iter().map(|&end| before + end as u64));
+            targets.extend(p.targets);
+            values.extend(p.values);
+        }
+        (offsets, targets, values)
+    }
+
+    /// The transpose of this matrix of `columns` columns.
+    fn transpose(&self, columns: usize) -> Sparse {
+        let mut offsets = vec![0u64; columns + 1];
+        self.targets
+            .iter()
+            .for_each(|&t| offsets[t as usize + 1] += 1);
+        for c in 0..columns {
+            offsets[c + 1] += offsets[c];
+        }
+        let mut next = offsets.clone();
+        let mut targets = vec![0u32; self.slots()];
+        let mut values = vec![0f32; self.slots()];
+        for i in 0..self.offsets.len() - 1 {
+            for (t, w) in self.row(i) {
+                let at = next[t] as usize;
+                next[t] += 1;
+                (targets[at], values[at]) = (i as u32, w);
+            }
+        }
+        Sparse {
+            offsets,
+            targets,
+            values,
+        }
+    }
+}
+
+/// Consecutive rows of a sparse matrix being built.
+#[derive(Default)]
+struct Rows {
+    ends: Vec<usize>,
+    targets: Vec<u32>,
+    values: Vec<f64>,
+}
+
+/// Sums the entries of one row at a time.
+struct Sums {
+    /// Each column's place in `row`, or [`Sums::NONE`].
+    at: Vec<u32>,
+    row: Vec<(u32, f64)>,
+}
+
+impl Sums {
+    const NONE: u32 = u32::MAX;
+
+    fn new(columns: usize) -> Sums {
+        Sums {
+            at: vec![Sums::NONE; columns],
+            row: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn add(&mut self, column: u32, x: f64) {
+        let at = &mut self.at[column as usize];
+        if *at == Sums::NONE {
+            *at = self.row.len() as u32;
+            self.row.push((column, x));
+        } else {
+            self.row[*at as usize].1 += x;
+        }
+    }
+
+    /// Ends the row: the entries `keep` maps to a value.
+    fn end(&mut self, out: &mut Rows, keep: impl Fn(u32, f64) -> Option<f64>) {
+        for &(c, x) in &self.row {
+            self.at[c as usize] = Sums::NONE;
+            if let Some(x) = keep(c, x) {
+                out.targets.push(c);
+                out.values.push(x);
+            }
+        }
+        self.row.clear();
+        out.ends.push(out.targets.len());
+    }
+}
+
+/// A Laplacian as the cycles use it.
+struct Smoother {
+    adj: Arc<UndirectedCsr>,
+    blocks: Blocks,
+    weights: Option<Vec<f32>>,
+    /// [`DAMPING`] over each degree, as good as.
+    scale: Vec<f32>,
+    /// Whether it takes the two [`STEPS`] and not one.
+    twice: bool,
+}
+
+impl Smoother {
+    fn new(l: &Laplacian) -> Smoother {
+        // Half the sum of a row's absolute values: the degree, but where a
+        // weight is below 0. The Laplacian over it has no eigenvalue above 2.
+        let size = |v: usize| match &l.weights {
+            Some(w) => 0.5 * (l.degree[v] + w[l.span(v)].iter().map(|w| w.abs()).sum::<f64>()),
+            None => l.degree[v],
+        };
+        let blocks = Blocks::of_offsets(&l.adj.offsets);
+        let mut scale = vec![0.0; l.n()];
+        // Within the range of `f32`, whatever the weights.
+        fill(&blocks, &mut scale, |v| {
+            (DAMPING / size(v)).min(1e30) as f32
+        });
+        Smoother {
+            adj: Arc::clone(&l.adj),
+            blocks,
+            weights: l
+                .weights
+                .as_ref()
+                .map(|w| w.par_iter().map(|&w| w as f32).collect()),
+            scale,
+            twice: l.adj.targets.len() <= 2 * SPARSE * l.n(),
+        }
+    }
+
+    /// Node `v`'s entry of `b - L x`, where `x` is given by node.
+    #[inline(always)]
+    fn left(&self, v: usize, b: &Short, x: impl Fn(usize) -> Short) -> Short {
+        let adj = &self.adj;
+        let span = adj.offsets[v] as usize..adj.offsets[v + 1] as usize;
+        let near = &adj.targets[span.clone()];
+        let (here, mut sum) = (x(v), *b);
+        match &self.weights {
+            None => {
+                for &u in near {
+                    let there = x(u as usize);
+                    for j in 0..B {
+                        sum[j] += there[j] - here[j];
+                    }
+                }
+            }
+            Some(w) => {
+                for (&u, &w) in near.iter().zip(&w[span]) {
+                    let there = x(u as usize);
+                    for j in 0..B {
+                        sum[j] += w * (there[j] - here[j]);
+                    }
+                }
+            }
+        }
+        sum
+    }
+
+    /// One damped step from 0, at node `v`.
+    #[inline(always)]
+    fn first(&self, v: usize, b: &[Short]) -> Short {
+        let scale = self.scale[v];
+        b[v].map(|b| scale * b)
+    }
+
+    /// `y` = `x` and a damped step more, at node `v`.
+    #[inline(always)]
+    fn step(&self, v: usize, b: &[Short], x: &[Short], k: f32) -> Short {
+        let left = self.left(v, &b[v], |u| x[u]);
+        std::array::from_fn(|j| x[v][j] + k * self.scale[v] * left[j])
+    }
+}
+
+/// `out[v] = f(v)`.
+fn fill<T: Send>(blocks: &Blocks, out: &mut [T], f: impl Fn(usize) -> T + Sync + Send) {
+    blocks.for_each_mut(out, |nodes, out| {
+        for (v, out) in nodes.zip(out) {
+            *out = f(v);
+        }
+    });
+}
 
 /// One level of [`Multigrid`].
 struct Level {
-    l: Arc<Laplacian>,
-    blocks: Blocks,
-    /// Each node's node of the next level.
-    up: Vec<u32>,
-    /// The nodes of each node of the next level: `members[starts[c]..starts[c
-    /// + 1]]`, in order.
-    starts: Vec<u64>,
-    members: Vec<u32>,
-    below: Blocks,
-    /// Whether the next level is small enough to be visited twice.
-    twice: bool,
-    /// The residual here, and the right side and the solution there.
-    r: Vec<Row>,
-    b: Vec<Row>,
-    x: Vec<Row>,
+    a: Smoother,
+    /// What a vector of the next level is here, and the transpose.
+    up: Sparse,
+    down: Sparse,
+    down_blocks: Blocks,
+    /// Whether the next level is visited twice: where a step up to it is not
+    /// smoothed, and it is small enough.
+    again: bool,
+    /// Room for a vector here, and the right side and the solution there.
+    r: Vec<Short>,
+    b: Vec<Short>,
+    x: Vec<Short>,
 }
 
-/// An approximate inverse of the Laplacian by aggregation multigrid: the
-/// graph is contracted again and again, each node with its neighbours, and
-/// what a level's smoother cannot reach, the slow variation across the graph,
-/// is solved for on the level below.
+impl Level {
+    /// The level of `l`, and the Laplacian of the next, unless that would be
+    /// nearly as large.
+    fn new(l: &Laplacian) -> Option<(Level, Laplacian)> {
+        let (group, count) = aggregate(l);
+        if count as f64 > STALLED * l.n() as f64 {
+            return None;
+        }
+        let smooth = interpolation(l, &group);
+        let plain = smooth.is_none();
+        let up = smooth.unwrap_or_else(|| Sparse {
+            offsets: (0..=l.n() as u64).collect(),
+            targets: group,
+            values: vec![1.0; l.n()],
+        });
+        let down = up.transpose(count);
+        let coarse = if plain {
+            contract_plain(l, &up.targets, &down)
+        } else {
+            contract(l, &up, &down)
+        };
+        let level = Level {
+            a: Smoother::new(l),
+            down_blocks: Blocks::of_offsets(&down.offsets),
+            again: plain && coarse.adj.targets.len() * 2 <= l.adj.targets.len() * 3 / 2,
+            r: vec![[0.0; B]; l.n()],
+            b: vec![[0.0; B]; count],
+            x: vec![[0.0; B]; count],
+            up,
+            down,
+        };
+        Some((level, coarse))
+    }
+}
+
+/// An approximate inverse of the Laplacian by smoothed aggregation multigrid
+/// (Vanek, Mandel and Brezina 1996): the graph is contracted again and again,
+/// each node with its neighbours, and what a level's smoother cannot reach,
+/// the slow variation across the graph, is solved for on the level below.
 struct Multigrid {
     levels: Vec<Level>,
     /// The coarsest level, and its inverse off the constant vector if it is
     /// small.
-    last: Arc<Laplacian>,
-    last_blocks: Blocks,
-    inverse: Option<Vec<f64>>,
+    last: Smoother,
+    inverse: Option<Vec<f32>>,
 }
 
 impl Multigrid {
     /// `None` when `l` cannot be coarsened.
-    fn new(mut l: Arc<Laplacian>) -> Option<Multigrid> {
+    fn new(first: &Laplacian) -> Option<Multigrid> {
         let mut levels = Vec::new();
-        while l.n() > SMALL {
-            let (up, count) = aggregate(&l);
-            if count as f64 > STALLED * l.n() as f64 {
+        let mut coarser: Option<Laplacian> = None;
+        loop {
+            let l = coarser.as_ref().unwrap_or(first);
+            let next = if l.n() > SMALL { Level::new(l) } else { None };
+            let Some((level, coarse)) = next else {
                 break;
-            }
-            let (starts, members) = members(&up, count);
-            let coarse = contract(&l, &up, &starts, &members);
-            let (n, blocks) = (l.n(), Blocks::of_offsets(&l.adj.offsets));
-            levels.push(Level {
-                blocks,
-                below: Blocks::of_offsets(&starts),
-                twice: coarse.adj.targets.len() * 2 <= l.adj.targets.len() * 3 / 2,
-                l,
-                up,
-                starts,
-                members,
-                r: vec![[0.0; B]; n],
-                b: vec![[0.0; B]; count],
-                x: vec![[0.0; B]; count],
-            });
-            l = Arc::new(coarse);
+            };
+            levels.push(level);
+            coarser = Some(coarse);
         }
-        if levels.is_empty() {
-            return None;
-        }
+        let last = coarser?;
         Some(Multigrid {
-            inverse: (l.n() <= SMALL).then(|| pseudo_inverse(&l)),
-            last_blocks: Blocks::of_offsets(&l.adj.offsets),
-            last: l,
+            inverse: (last.n() <= SMALL).then(|| pseudo_inverse(&last)),
+            last: Smoother::new(&last),
             levels,
         })
     }
 
     /// `x` = about the inverse times `b`.
-    fn solve(&mut self, b: &[Row], x: &mut [Row]) {
+    fn solve(&mut self, b: &[Short], x: &mut [Short]) {
         self.cycle(0, b, x);
     }
 
-    fn cycle(&mut self, at: usize, b: &[Row], x: &mut [Row]) {
+    fn cycle(&mut self, at: usize, b: &[Short], x: &mut [Short]) {
         if at == self.levels.len() {
-            let n = self.last.n();
-            match &self.inverse {
+            let n = self.last.scale.len();
+            fill(&self.last.blocks, x, |v| match &self.inverse {
                 Some(inverse) => {
-                    for (v, x) in x.iter_mut().enumerate() {
-                        *x = [0.0; B];
-                        for (b, i) in b.iter().zip(&inverse[v * n..]) {
-                            (0..B).for_each(|j| x[j] += i * b[j]);
-                        }
+                    let mut sum = [0.0; B];
+                    for (b, i) in b.iter().zip(&inverse[v * n..]) {
+                        (0..B).for_each(|j| sum[j] += i * b[j]);
                     }
+                    sum
                 }
-                None => jacobi(&self.last, &self.last_blocks, b, x),
-            }
+                None => self.last.first(v, b),
+            });
             return;
         }
         // Lent for the call, as the levels below are borrowed too.
@@ -566,68 +935,112 @@ impl Multigrid {
             std::mem::take(&mut level.b),
             std::mem::take(&mut level.x),
         );
-        let level = &self.levels[at];
-        jacobi(&level.l, &level.blocks, b, x);
-        level.l.residual(&level.blocks, b, x, &mut r);
-        level.below.for_each_mut(&mut down, |nodes, down| {
-            for (c, down) in nodes.zip(down) {
-                *down = [0.0; B];
-                for &v in &level.members[level.starts[c] as usize..level.starts[c + 1] as usize] {
-                    (0..B).for_each(|j| down[j] += r[v as usize][j]);
-                }
-            }
-        });
-        let twice = level.twice;
-        self.cycle(at + 1, &down, &mut found);
-        let add = |level: &Level, x: &mut [Row], found: &[Row]| {
-            level.blocks.for_each_mut(x, |nodes, x| {
-                for (v, x) in nodes.zip(x) {
-                    let found = &found[level.up[v] as usize];
-                    (0..B).for_each(|j| x[j] += found[j]);
-                }
+        let Level { a, .. } = &self.levels[at];
+        let [k1, k2] = STEPS;
+        let two = a.twice;
+        if two {
+            fill(&a.blocks, x, |v| {
+                let l = a.left(v, &b[v], |u| a.first(u, b).map(|x| x * k1));
+                let f = a.first(v, b);
+                std::array::from_fn(|j| k1 * f[j] + k2 * a.scale[v] * l[j])
             });
-        };
-        if twice && at + 1 < self.levels.len() {
-            // Once more, on what the first visit left.
-            let mut left = vec![[0.0; B]; down.len()];
-            let next = &self.levels[at + 1];
-            next.l.residual(&next.blocks, &down, &found, &mut left);
-            add(&self.levels[at], x, &found);
-            self.cycle(at + 1, &left, &mut found);
+            fill(&a.blocks, &mut r, |v| a.left(v, &b[v], |u| x[u]));
+        } else {
+            fill(&a.blocks, &mut r, |v| a.left(v, &b[v], |u| a.first(u, b)));
         }
         let level = &self.levels[at];
-        add(level, x, &found);
-        level.l.residual(&level.blocks, b, x, &mut r);
-        level.blocks.for_each_mut(x, |nodes, x| {
-            for (v, x) in nodes.zip(x) {
-                let scale = DAMPING / level.l.degree[v];
-                (0..B).for_each(|j| x[j] += scale * r[v][j]);
-            }
+        fill(&level.down_blocks, &mut down, |c| {
+            level.down.add_row(c, &r, [0.0; B])
         });
+        self.cycle(at + 1, &down, &mut found);
+        if self.levels[at].again && at + 1 < self.levels.len() {
+            // Once more, on what the first visit left.
+            let next = &self.levels[at + 1].a;
+            let mut left = vec![[0.0; B]; down.len()];
+            fill(&next.blocks, &mut left, |v| {
+                next.left(v, &down[v], |u| found[u])
+            });
+            let mut more = vec![[0.0; B]; down.len()];
+            self.cycle(at + 1, &left, &mut more);
+            for (x, more) in found.iter_mut().zip(more) {
+                (0..B).for_each(|j| x[j] += more[j]);
+            }
+        }
+        let level = &self.levels[at];
+        let a = &level.a;
+        if two {
+            a.blocks.for_each_mut(x, |nodes, x| {
+                for (v, x) in nodes.zip(x) {
+                    *x = level.up.add_row(v, &found, *x);
+                }
+            });
+            fill(&a.blocks, &mut r, |v| a.step(v, b, x, k2));
+            fill(&a.blocks, x, |v| a.step(v, b, &r, k1));
+        } else {
+            fill(&a.blocks, &mut r, |v| {
+                level.up.add_row(v, &found, a.first(v, b))
+            });
+            fill(&a.blocks, x, |v| a.step(v, b, &r, 1.0));
+        }
         let level = &mut self.levels[at];
         (level.r, level.b, level.x) = (r, down, found);
     }
 }
 
-/// `x = b` over the degrees, damped.
-fn jacobi(l: &Laplacian, blocks: &Blocks, b: &[Row], x: &mut [Row]) {
-    blocks.for_each_mut(x, |nodes, x| {
-        for (v, x) in nodes.zip(x) {
-            let scale = DAMPING / l.degree[v];
-            (0..B).for_each(|j| x[j] = scale * b[v][j]);
+/// How a vector over the groups extends to the nodes: each node its group's
+/// value, then smoothed by a damped step of the strong ties' Laplacian. `None`
+/// where that would tie each group to very many: in a graph with no geometry
+/// to speak of.
+fn interpolation(l: &Laplacian, group: &[u32]) -> Option<Sparse> {
+    let heaviest = heaviest(l);
+    let blocks = Blocks::of_offsets(&l.adj.offsets);
+    // What multiplying by `l` takes, which is known to be too much long before
+    // all of a graph is done that has no use for this.
+    let most = 4 * (l.adj.targets.len() + l.n()) as u64;
+    let work = AtomicU64::new(0);
+    let (offsets, targets, values) = Sparse::of_parts(&blocks, |nodes, out| {
+        let mut row = Vec::new();
+        let mut some = 0;
+        for v in nodes {
+            if v % 1024 == 0 && work.fetch_add(std::mem::take(&mut some), Relaxed) > most {
+                return;
+            }
+            row.clear();
+            row.push((group[v], 0.0));
+            let mut all = 0.0;
+            for k in l.span(v).filter(|&k| l.strong(&heaviest, v, k)) {
+                let (g, w) = (group[l.adj.targets[k] as usize], l.weight(k));
+                all += w;
+                match row.iter_mut().find(|e| e.0 == g) {
+                    Some(e) => e.1 += w,
+                    None => row.push((g, w)),
+                }
+            }
+            let scale = if all > 0.0 { DAMPING / all } else { 0.0 };
+            row.iter_mut().for_each(|e| e.1 *= scale);
+            row[0].1 += if all > 0.0 { 1.0 - DAMPING } else { 1.0 };
+            for &(g, w) in &row {
+                out.targets.push(g);
+                out.values.push(w);
+            }
+            out.ends.push(out.targets.len());
+            some += (row.len() * (l.span(v).len() + 1)) as u64;
         }
+        work.fetch_add(some, Relaxed);
     });
+    (work.into_inner() <= most).then(|| Sparse {
+        offsets,
+        targets,
+        values: values.into_iter().map(|x| x as f32).collect(),
+    })
 }
 
-/// The same but for the damping, whose only effect there is a scale.
-fn jacobi_in_place(l: &Laplacian, x: &mut [Row]) {
-    x.par_chunks_mut(CHUNK)
-        .zip(l.degree.par_chunks(CHUNK))
-        .for_each(|(x, degree)| {
-            for (x, d) in x.iter_mut().zip(degree) {
-                x.iter_mut().for_each(|x| *x /= d);
-            }
-        });
+/// The heaviest tie of each node, or `None` if all weigh 1.
+fn heaviest(l: &Laplacian) -> Option<Vec<f64>> {
+    l.weights.as_ref().map(|w| {
+        let most = |v: usize| w[l.span(v)].iter().fold(0.0, |a: f64, &b| a.max(b));
+        (0..l.n()).into_par_iter().map(most).collect()
+    })
 }
 
 /// Groups of a node and its neighbours: each node's group, and their number.
@@ -637,23 +1050,17 @@ fn jacobi_in_place(l: &Laplacian, x: &mut [Row]) {
 fn aggregate(l: &Laplacian) -> (Vec<u32>, usize) {
     const NONE: u32 = u32::MAX;
     let n = l.n();
-    let span = |v: usize| l.adj.offsets[v] as usize..l.adj.offsets[v + 1] as usize;
-    let heaviest: Option<Vec<f64>> = l.weights.as_ref().map(|w| {
-        let most = |v: usize| w[span(v)].iter().fold(0.0, |a: f64, &b| a.max(b));
-        (0..n).into_par_iter().map(most).collect()
-    });
-    let strong = |v: usize, k: usize| match (&l.weights, &heaviest) {
-        (Some(w), Some(most)) => 4.0 * w[k] >= most[v].max(most[l.adj.targets[k] as usize]),
-        _ => true,
-    };
+    let heaviest = heaviest(l);
+    let strong = |v: usize, k: usize| l.strong(&heaviest, v, k);
     let mut group = vec![NONE; n];
     let mut count = 0u32;
     for v in 0..n {
         let free = group[v] == NONE
-            && span(v).all(|k| !strong(v, k) || group[l.adj.targets[k] as usize] == NONE);
+            && l.span(v)
+                .all(|k| group[l.adj.targets[k] as usize] == NONE || !strong(v, k));
         if free {
             group[v] = count;
-            for k in span(v).filter(|&k| strong(v, k)) {
+            for k in l.span(v).filter(|&k| strong(v, k)) {
                 group[l.adj.targets[k] as usize] = count;
             }
             count += 1;
@@ -665,9 +1072,9 @@ fn aggregate(l: &Laplacian) -> (Vec<u32>, usize) {
             continue;
         }
         let mut best = (0.0, NONE);
-        for k in span(v) {
+        for k in l.span(v) {
             let g = first[l.adj.targets[k] as usize];
-            let w = l.weights.as_ref().map_or(1.0, |w| w[k]);
+            let w = l.weight(k);
             if g != NONE && w > best.0 {
                 best = (w, g);
             }
@@ -697,68 +1104,81 @@ fn members(group: &[u32], count: usize) -> (Vec<u64>, Vec<u32>) {
     (starts, members)
 }
 
-/// The graph of the groups: the ties between two add up.
-fn contract(l: &Laplacian, group: &[u32], starts: &[u64], members: &[u32]) -> Laplacian {
-    let blocks = Blocks::new(starts.len() - 1, |c| starts[c]);
-    let ranges: Vec<_> = blocks.ranges().collect();
-    let parts: Vec<(Vec<u64>, Vec<u32>, Vec<f64>)> = ranges
-        .into_par_iter()
-        .map(|groups| {
-            let (mut lens, mut targets, mut weights) = (Vec::new(), Vec::new(), Vec::new());
-            let mut near: Vec<(u32, f64)> = Vec::new();
-            for g in groups {
-                near.clear();
-                for &v in &members[starts[g] as usize..starts[g + 1] as usize] {
-                    let v = v as usize;
-                    for k in l.adj.offsets[v] as usize..l.adj.offsets[v + 1] as usize {
-                        let other = group[l.adj.targets[k] as usize];
-                        if other as usize != g {
-                            near.push((other, l.weights.as_ref().map_or(1.0, |w| w[k])));
-                        }
-                    }
+/// [`contract`] where each node is all its group's: the ties between two
+/// groups add up.
+fn contract_plain(l: &Laplacian, group: &[u32], down: &Sparse) -> Laplacian {
+    let count = down.offsets.len() - 1;
+    let (offsets, targets, weights) = Sparse::of_parts(&few(&down.offsets), |groups, out| {
+        let mut sums = Sums::new(count);
+        for c in groups {
+            for (v, _) in down.row(c) {
+                for k in l.span(v) {
+                    sums.add(group[l.adj.targets[k] as usize], l.weight(k));
                 }
-                // Stable, so that the sums have one order.
-                near.sort_by_key(|e| e.0);
-                near.dedup_by(|later, kept| {
-                    let same = later.0 == kept.0;
-                    if same {
-                        kept.1 += later.1;
-                    }
-                    same
-                });
-                lens.push(near.len() as u64);
-                targets.extend(near.iter().map(|e| e.0));
-                weights.extend(near.iter().map(|e| e.1));
             }
-            (lens, targets, weights)
-        })
-        .collect();
-    let mut offsets = vec![0u64];
-    let (mut targets, mut weights) = (Vec::new(), Vec::new());
-    for (lens, t, w) in parts {
-        for len in lens {
-            offsets.push(offsets[offsets.len() - 1] + len);
+            sums.end(out, |to, x| (to as usize != c).then_some(x));
         }
-        targets.extend(t);
-        weights.extend(w);
-    }
+    });
     Laplacian::new(UndirectedCsr { offsets, targets }, Some(weights))
 }
 
-/// The inverse of a small Laplacian off the constant vector.
-fn pseudo_inverse(l: &Laplacian) -> Vec<f64> {
+/// Blocks of the rows of a matrix for loops that each take room for a [`Sums`].
+fn few(offsets: &[u64]) -> Blocks {
+    let n = offsets.len() - 1;
+    let parts = (2 * current_num_threads()).min(n.div_ceil(256));
+    Blocks::with_count(n, parts, |i| offsets[i])
+}
+
+/// The Laplacian of the next level, `down L up`. Its rows sum to 0 as those of
+/// `l` do, since those of `up` sum to 1; a weight may be below 0.
+fn contract(l: &Laplacian, up: &Sparse, down: &Sparse) -> Laplacian {
+    let count = down.offsets.len() - 1;
+    let (offsets, targets, values) = Sparse::of_parts(&few(&l.adj.offsets), |nodes, out| {
+        let mut sums = Sums::new(count);
+        for v in nodes {
+            for (c, x) in up.row(v) {
+                sums.add(c as u32, l.degree[v] * f64::from(x));
+            }
+            for k in l.span(v) {
+                let w = l.weight(k);
+                for (c, x) in up.row(l.adj.targets[k] as usize) {
+                    sums.add(c as u32, -w * f64::from(x));
+                }
+            }
+            sums.end(out, |_, x| Some(x));
+        }
+    });
+    let (offsets, targets, weights) = Sparse::of_parts(&few(&down.offsets), |groups, out| {
+        let mut sums = Sums::new(count);
+        for c in groups {
+            for (v, x) in down.row(c) {
+                for k in offsets[v] as usize..offsets[v + 1] as usize {
+                    sums.add(targets[k], f64::from(x) * values[k]);
+                }
+            }
+            sums.end(out, |to, x| (to as usize != c && x != 0.0).then_some(-x));
+        }
+    });
+    Laplacian::new(UndirectedCsr { offsets, targets }, Some(weights))
+}
+
+/// The inverse of a small Laplacian off the constant vector. An eigenvalue
+/// that is but rounding counts as the least that is not.
+fn pseudo_inverse(l: &Laplacian) -> Vec<f32> {
     let n = l.n();
     let (values, vectors) = small_eigen(l);
+    let least = 1e-6 * values[n - 1];
     let mut inverse = vec![0.0; n * n];
     // The last is the constant vector's.
     for k in 0..n - 1 {
         for i in 0..n {
             for j in 0..n {
-                inverse[i * n + j] += vectors[i * n + k] * vectors[j * n + k] / values[k];
+                inverse[i * n + j] +=
+                    vectors[i * n + k] * vectors[j * n + k] / values[k].max(least);
             }
         }
     }
-    inverse
+    inverse.into_iter().map(|x| x as f32).collect()
 }
 
 /// A second-lowest eigenpair of one component.
@@ -770,84 +1190,98 @@ struct Solved {
 }
 
 /// See the module docs. `key(v)` is what node `v`'s start is drawn by.
-fn solve(l: &Arc<Laplacian>, params: SpectralParams, key: impl Fn(usize) -> u64 + Sync) -> Solved {
+fn solve(l: &Laplacian, params: SpectralParams, key: impl Fn(usize) -> u64 + Sync) -> Solved {
     let n = l.n();
     if n <= SMALL {
         return solve_small(l);
     }
     let seed = params.seed.unwrap_or(DEFAULT_SEED);
     let blocks = Blocks::of_offsets(&l.adj.offsets);
-    let (mut x, mut w, mut p) = (Pair::zeros(n), Pair::zeros(n), Pair::zeros(n));
-    let zeros = Pair::zeros(n);
-    x.v.par_iter_mut().enumerate().for_each(|(v, row)| {
+    // Before the vectors: what building it takes is given back by then.
+    let sparse = l.adj.targets.len() <= SPARSE * n;
+    let mut multigrid = if sparse { Multigrid::new(l) } else { None };
+    let mut basis = Basis {
+        x: Pair::zeros(n),
+        w: vec![[0.0; B]; n],
+        lw: vec![[0.0; B]; n],
+        p: Pair::zeros(n),
+        r: vec![[0.0; B]; n],
+    };
+    basis.x.v.par_iter_mut().enumerate().for_each(|(v, row)| {
         let mut rng = SplitMix64::keyed(seed, key(v));
         row.iter_mut().for_each(|x| *x = rng.unit() - 0.5);
     });
-    deflate(&mut x.v, &zeros.v, &zeros.v);
-    l.apply(&blocks, &x.v, &mut x.lv);
-    let (g, a) = projected(&x, &zeros, &zeros);
-    let (cx, cp) = ritz(&g, &a);
-    recombine(&mut x, &zeros, &mut p, &cx, &cp);
-    drop(zeros);
+    let [[sums, ..]] = over_chunks(n, |at| {
+        let mut sum = [[[0.0; B]; B]];
+        for x in &basis.x.v[at] {
+            (0..B).for_each(|j| sum[0][0][j] += x[j]);
+        }
+        sum
+    });
+    let mean = sums.map(|s| s / n as f64);
+    let centre = |x: &mut Row| (0..B).for_each(|j| x[j] -= mean[j]);
+    basis.x.v.par_iter_mut().for_each(centre);
+    l.apply(&blocks, &basis.x.v, &mut basis.x.lv);
+    let kept = basis.measure(&[0.0; B], 1.0);
+    let (mix, mut theta, _) = basis.step(&kept);
+    let mut kept = basis.advance(&mix, &theta, 1.0);
     // What rounding leaves of a residual: no step gets below it.
     let floor = 16.0 * f64::EPSILON * l.degree.iter().fold(0.0, |a: f64, &b| a.max(b));
     let (mut iterations, mut fresh) = (0, true);
-    let sparse = l.adj.targets.len() <= SPARSE * n;
-    let patience = if sparse { 0 } else { PATIENCE };
-    let mut multigrid = None;
+    let mut tried = sparse;
+    let mut before = f64::INFINITY;
     loop {
-        // The residuals, into `w`, and the first one's length.
-        let (values, sizes) = (gram(&x.v, &x.lv), gram(&x.v, &x.v));
-        let value = values[0][0] / sizes[0][0];
-        let squares: Vec<f64> =
-            w.v.par_chunks_mut(CHUNK)
-                .zip(x.v.par_chunks(CHUNK))
-                .zip(x.lv.par_chunks(CHUNK))
-                .map(|((r, x), lx)| {
-                    let mut sum = 0.0;
-                    for ((r, x), lx) in r.iter_mut().zip(x).zip(lx) {
-                        for j in 0..B {
-                            r[j] = lx[j] - x[j] * values[j][j] / sizes[j][j];
-                        }
-                        sum += r[0] * r[0];
-                    }
-                    sum
-                })
-                .collect();
-        let residual = (squares.iter().sum::<f64>() / sizes[0][0]).sqrt();
+        let (value, size) = (theta[0], kept[0][0][0]);
+        let residual = (kept[6][0][0] / size).sqrt();
         let converged = residual <= (params.tol * value).max(floor);
         // NaN, from a weight that is not finite: no round mends that.
         let stop = converged || iterations >= params.max_iter || residual.is_nan();
         if stop && fresh {
             return Solved {
-                value: l.energy(&x.v) / sizes[0][0],
-                vector: x.v.iter().map(|row| row[0]).collect(),
+                value: l.energy(&basis.x.v) / size,
+                vector: basis.x.v.iter().map(|row| row[0]).collect(),
                 iterations,
                 converged,
             };
         }
+        // The residuals are kept near length 1, in the range of `f32`.
+        let unit = 1.0 / (0..B).map(|j| kept[6][j][j]).sum::<f64>().sqrt();
+        let unit = if unit.is_finite() { unit } else { 1.0 };
         if stop {
             // `x.lv` was carried along by recombination: check on the thing
             // itself.
-            l.apply(&blocks, &x.v, &mut x.lv);
+            l.apply(&blocks, &basis.x.v, &mut basis.x.lv);
+            kept = basis.measure(&theta, unit);
             fresh = true;
             continue;
         }
-        if iterations == patience {
-            multigrid = Multigrid::new(Arc::clone(l));
-        }
-        match &mut multigrid {
-            Some(m) => {
-                m.solve(&w.v, &mut w.lv);
-                std::mem::swap(&mut w.v, &mut w.lv);
+        if !tried && iterations % 10 == 0 {
+            // How far it is, and how many more rounds at the last ten's rate.
+            let far = (residual / (params.tol * value).max(floor)).ln();
+            let more = 10.0 * far / (before - far).max(0.0);
+            before = far;
+            if iterations >= TOO_MANY || iterations >= PATIENCE && more > PATIENT {
+                tried = true;
+                multigrid = Multigrid::new(l);
             }
-            None => jacobi_in_place(l, &mut w.v),
         }
-        deflate(&mut w.v, &x.v, &p.v);
-        l.apply(&blocks, &w.v, &mut w.lv);
-        let (g, a) = projected(&x, &w, &p);
-        let (cx, cp) = ritz(&g, &a);
-        recombine(&mut x, &w, &mut p, &cx, &cp);
+        let Basis { w, lw, r, .. } = &mut basis;
+        match &mut multigrid {
+            Some(m) => m.solve(r, w),
+            None => fill(&blocks, w, |v| {
+                let scale = (1.0 / l.degree[v]).min(1e30) as f32;
+                r[v].map(|r| scale * r)
+            }),
+        }
+        l.apply(&blocks, w, lw);
+        let (mut mix, mut values, sound) = basis.step(&kept);
+        if !sound {
+            basis.deflate();
+            l.apply(&blocks, &basis.w, &mut basis.lw);
+            (mix, values, _) = basis.step(&kept);
+        }
+        theta = values;
+        kept = basis.advance(&mix, &theta, unit);
         iterations += 1;
         fresh = false;
     }
@@ -1053,7 +1487,7 @@ fn solve_scaled(
         scale = most.log2().floor().clamp(-1000.0, 1000.0).exp2();
         w.iter_mut().for_each(|w| *w /= scale);
     }
-    let l = Arc::new(Laplacian::new(adj, weights));
+    let l = Laplacian::new(adj, weights);
     let mut run = solve(&l, params, |v| u64::from(original(v)));
     run.value *= scale;
     run
@@ -1170,8 +1604,8 @@ mod tests {
         }
     }
 
-    /// A dense graph gets its multigrid late, if it is slow: two cliques of 40
-    /// joined by a long path.
+    /// A dense graph gets its multigrid late, if it is slow: two cliques of
+    /// 200 joined by a long path.
     #[test]
     fn a_dense_graph_with_a_small_gap_converges() {
         let clique = |at: u32| (0..200).flat_map(move |u| (0..u).map(move |v| (at + u, at + v)));
@@ -1254,7 +1688,28 @@ mod tests {
         };
         let one = on(1);
         assert!(one.converged);
-        assert_eq!(one, on(4));
+        for threads in [2, 3, 4, 8] {
+            assert_eq!(one, on(threads), "{threads} threads");
+        }
+    }
+
+    /// A square grid's lowest eigenvalue is there twice, for the cosine along
+    /// the rows and that along the columns: any unit mix of the two will do.
+    #[test]
+    fn a_repeated_eigenvalue_gives_a_vector_of_its_space() {
+        let side = 60;
+        let cosine = |i: usize| (PI * (i as f64 + 0.5) / side as f64).cos();
+        let unit = 1.0 / (side as f64 * side as f64 / 2.0).sqrt();
+        for seed in [None, Some(1), Some(2)] {
+            let run = fiedler(&grid(60), None, None, SpectralParams { seed, ..params() });
+            assert!(run.converged);
+            let x: Vec<f64> = run.vector.iter().map(|x| x.unwrap()).collect();
+            let along = |of: &dyn Fn(usize) -> usize| -> f64 {
+                (0..x.len()).map(|v| x[v] * unit * cosine(of(v))).sum()
+            };
+            let (a, b) = (along(&|v| v % side), along(&|v| v / side));
+            assert!((a * a + b * b - 1.0).abs() < 1e-9, "{a} {b}");
+        }
     }
 
     /// Relabelled, the start is the same, so the vector is but for rounding.
@@ -1274,6 +1729,127 @@ mod tests {
         for v in 0..3001 {
             let want = a.vector[moved.original_id(v) as usize].unwrap();
             assert!((b.vector[v as usize].unwrap() - want).abs() < 1e-6);
+        }
+    }
+
+    /// Weights further apart than `f32` reaches: two halves of a path tied by
+    /// next to nothing, and ties of every size.
+    #[test]
+    fn weights_of_every_size() {
+        let n = 2000;
+        for tie in [1e-3, 1e-12, 1e-60, 1e-300] {
+            let w: Vec<f64> = (1..n).map(|v| if v == 700 { tie } else { 1.0 }).collect();
+            let f = fiedler(&path(n), Some(&w), None, params());
+            assert!(f.converged && f.iterations < 20, "{tie}: {}", f.iterations);
+            let whole: f64 = f.vector.iter().map(|x| x.unwrap() * x.unwrap()).sum();
+            assert!((whole - 1.0).abs() < 1e-9);
+            if tie < 1e-9 {
+                // One value on each side.
+                assert!((0..699)
+                    .all(|v| { (f.vector[v].unwrap() / f.vector[0].unwrap() - 1.0).abs() < 1e-3 }));
+                assert!(f.vector[0].unwrap() * f.vector[1999].unwrap() < 0.0);
+            }
+        }
+        let w: Vec<f64> = (1..n).map(|v| 10f64.powi(v as i32 % 300 - 250)).collect();
+        let f = fiedler(&path(n), Some(&w), None, params());
+        assert!(f.converged && f.vector.iter().all(|x| x.unwrap().is_finite()));
+    }
+
+    /// The operator of the next level: rows that sum to 0, the same both ways,
+    /// and the fine one's energy of what it interpolates.
+    #[test]
+    fn a_coarse_graph_keeps_the_energy() {
+        let (t, w) = random(3000, 1500, 5);
+        for w in [None, Some(&w[..])] {
+            let (adj, added) = added_weights(&t, w, None);
+            let l = Laplacian::new(adj, added);
+            let (level, coarse) = Level::new(&l).unwrap();
+            assert!(level.up.slots() > l.n(), "smoothed");
+            let x: Vec<Short> = (0..coarse.n())
+                .map(|c| [(c * c % 17) as f32, 1.0, c as f32, 0.0])
+                .collect();
+            let fine: Vec<Row> = (0..l.n())
+                .map(|v| level.up.add_row(v, &x, [0.0; B]).map(f64::from))
+                .collect();
+            assert!(fine.iter().all(|x| (x[1] - 1.0).abs() < 1e-5));
+            let x: Vec<Row> = x.iter().map(|x| x.map(f64::from)).collect();
+            let (got, want) = (coarse.energy(&x), l.energy(&fine));
+            assert!((got - want).abs() < 1e-5 * want, "{got} for {want}");
+        }
+    }
+
+    /// Directions all but within the vectors are told apart from them.
+    #[test]
+    fn a_direction_with_little_new_is_deflated() {
+        let t = grid(40);
+        let l = Laplacian::new(added_weights(&t, None, None).0, None);
+        let (n, blocks) = (l.n(), Blocks::of_offsets(&l.adj.offsets));
+        let unit = |v: usize, j: usize| {
+            // Cosines along the rows: eigenvectors.
+            let at = (v % 40) as f64 + 0.5;
+            (PI * at * (j + 1) as f64 / 40.0).cos() / (n as f64 / 2.0).sqrt()
+        };
+        let mut basis = Basis {
+            x: Pair::zeros(n),
+            w: vec![[0.0; B]; n],
+            lw: vec![[0.0; B]; n],
+            p: Pair::zeros(n),
+            r: vec![[0.0; B]; n],
+        };
+        for v in 0..n {
+            basis.x.v[v] = std::array::from_fn(|j| unit(v, if j == 0 { 6 } else { j }));
+            // Of the lowest eigenvector there is but a little.
+            basis.w[v] = std::array::from_fn(|j| {
+                (0.1 + unit(v, 6 + j)
+                    + if j == 0 {
+                        1e-3 * unit(v, 0)
+                    } else {
+                        unit(v, 6)
+                    }) as f32
+            });
+        }
+        l.apply(&blocks, &basis.x.v, &mut basis.x.lv);
+        let kept = basis.measure(&[0.0; B], 1.0);
+        l.apply(&blocks, &basis.w, &mut basis.lw);
+        assert!(!basis.step(&kept).2);
+        basis.deflate();
+        l.apply(&blocks, &basis.w, &mut basis.lw);
+        let (mix, theta, _) = basis.step(&kept);
+        assert!((theta[0] / (2.0 - 2.0 * (PI / 40.0).cos()) - 1.0).abs() < 1e-3);
+        let kept = basis.advance(&mix, &theta, 1.0);
+        for (i, j) in (0..B).flat_map(|i| (0..B).map(move |j| (i, j))) {
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((kept[0][i][j] - want).abs() < 1e-9);
+            assert!((kept[3][i][j] - want * theta[i]).abs() < 1e-9);
+        }
+    }
+
+    /// The short way to the next level, for an interpolation that is not
+    /// smoothed, gives what the long one does.
+    #[test]
+    fn a_plain_contraction_is_the_product() {
+        let (t, w) = random(500, 20_000, 9);
+        let (adj, added) = added_weights(&t, Some(&w), None);
+        let l = Laplacian::new(adj, added);
+        let group: Vec<u32> = (0..500).map(|v| v * v % 41).collect();
+        let up = Sparse {
+            offsets: (0..=500).collect(),
+            targets: group,
+            values: vec![1.0; 500],
+        };
+        let down = up.transpose(41);
+        let dense = |l: &Laplacian| {
+            let mut m = vec![0.0; 41 * 41];
+            for c in 0..l.n() {
+                l.span(c)
+                    .for_each(|k| m[c * 41 + l.adj.targets[k] as usize] += l.weight(k));
+            }
+            m
+        };
+        let short = dense(&contract_plain(&l, &up.targets, &down));
+        let long = dense(&contract(&l, &up, &down));
+        for (a, b) in short.iter().zip(&long) {
+            assert!((a - b).abs() < 1e-9, "{a} {b}");
         }
     }
 

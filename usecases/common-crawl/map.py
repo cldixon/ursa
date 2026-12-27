@@ -55,6 +55,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", type=Path, default=HERE / "sample")
     ap.add_argument("--out", type=Path, default=HERE / "web-map.svg")
+    ap.add_argument(
+        "--dots",
+        type=int,
+        help="draw the N best-placed domains only, without their names, and write no CSV:"
+        " for a map of real data that is to be committed",
+    )
     ap.add_argument("--note", help="the line under the title: say what the data is")
     built = HERE.parent.parent / "target" / "release" / "ursa"
     ap.add_argument(
@@ -69,12 +75,17 @@ def main() -> int:
         else f"Data: {a.data}"
     )
 
-    with open(a.out.with_suffix(".csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, rows[0].keys(), lineterminator="\n")
-        w.writeheader()
-        w.writerows(rows)
+    if not a.dots:
+        with open(a.out.with_suffix(".csv"), "w", newline="") as f:
+            w = csv.DictWriter(f, rows[0].keys(), lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
 
-    xs, ys = ([float(r[k]) for r in rows] for k in ("x", "y"))
+    shown = [r for r in rows if not a.dots or int(r["hc_pos"]) <= a.dots]
+    xs, ys = (sorted(float(r[k]) for r in shown) for k in ("x", "y"))
+    if a.dots:  # a few far-off domains would shrink the rest: fit the middle 99%
+        cut = len(shown) // 200
+        xs, ys = xs[cut : len(xs) - cut], ys[cut : len(ys) - cut]
     scale = min(
         (W - 2 * PAD) / (max(xs) - min(xs) or 1), (H - HEAD - 2 * PAD) / (max(ys) - min(ys) or 1)
     )
@@ -89,12 +100,14 @@ def main() -> int:
     for r in reversed(rows):  # best-placed last, so on top
         x, y = float(r["x"]) * scale + dx, float(r["y"]) * scale + dy
         spots[r["community"]].append((int(r["hc_pos"]), x, y, r["name"]))
-        size = 2 + 10 * math.sqrt(int(r["links_in"]) / most)
-        title = f"{forward(r['name'])}: linked by {int(r['links_in']):,} of these domains"
-        dots.append(
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{size:.1f}" '
-            f'fill="{color.get(r["community"], OTHER)}"><title>{escape(title)}</title></circle>'
-        )
+        size = (1 if a.dots else 2) + 10 * math.sqrt(int(r["links_in"]) / most)
+        dot = f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{size:.1f}" '
+        dot += f'fill="{color.get(r["community"], OTHER)}"'
+        if not a.dots:
+            title = f"{forward(r['name'])}: linked by {int(r['links_in']):,} of these domains"
+            dots.append(f"{dot}><title>{escape(title)}</title></circle>")
+        elif int(r["hc_pos"]) <= a.dots and 0 < x < W and HEAD < y < H:
+            dots.append(f"{dot}/>")
 
     texts, taken = [], []
     for c in ranked[:LABELS]:
@@ -118,6 +131,7 @@ def main() -> int:
         legend.append(f'<text x="{at + 16}" y="74" font-size="12" fill="{MUTED}">{text}</text>')
         at += 40 + 7 * len(text)
 
+    count = f"{len(shown):,} of {len(rows):,}" if a.dots else f"{len(rows):,}"
     a.out.write_text(
         "\n".join(
             [
@@ -126,7 +140,7 @@ def main() -> int:
                 f'{len(rows):,} domains placed by their links. {escape(note)}">',
                 f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>',
                 f'<text x="{PAD}" y="30" font-size="18" font-weight="600" fill="{INK}">'
-                f"{len(rows):,} domains, placed by who links to whom</text>",
+                f"{count} domains, placed by who links to whom</text>",
                 f'<text x="{PAD}" y="50" font-size="12" fill="{MUTED}">{escape(note)}. '
                 "Larger dots are linked by more domains.</text>",
                 *legend,

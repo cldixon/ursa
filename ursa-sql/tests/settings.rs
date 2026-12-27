@@ -184,6 +184,59 @@ async fn the_build_read_ahead_is_a_setting() {
     );
 }
 
+/// `ursa.result_cache` and `ursa.result_cache_limit` hold from the moment
+/// they are set (URSA-99).
+#[tokio::test]
+async fn the_result_cache_obeys_its_settings_at_once() {
+    let bytes = |ctx: &SessionContext| ursa_engine::graph::result_cache_stats(ctx).bytes;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("e.csv");
+    std::fs::write(&file, "src,dst\n1,2\n2,3\n3,1\n").unwrap();
+    let ctx = ursa_engine::new_session();
+    rows(
+        &ctx,
+        &format!(
+            "CREATE VIEW e AS SELECT * FROM '{}'; \
+             CREATE PROPERTY GRAPH g EDGE TABLES (e SOURCE KEY (src) DESTINATION KEY (dst))",
+            file.display()
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows(&ctx, "SHOW ursa.result_cache").await,
+        ["ursa.result_cache,true"]
+    );
+    assert_eq!(
+        rows(&ctx, "SHOW ursa.result_cache_limit").await,
+        ["ursa.result_cache_limit,512MiB"]
+    );
+    for (off, on) in [
+        ("SET ursa.result_cache = false", "RESET ursa.result_cache"),
+        (
+            "SET ursa.result_cache_limit = 0",
+            "SET ursa.result_cache_limit = '1GiB'",
+        ),
+    ] {
+        rows(&ctx, "SELECT * FROM pagerank(g)").await;
+        let held = bytes(&ctx);
+        assert!(held > 0);
+        assert_eq!(
+            rows(&ctx, "SELECT result_cache_bytes FROM describe(g)").await,
+            [held.to_string()]
+        );
+        rows(&ctx, off).await;
+        assert_eq!(bytes(&ctx), 0, "{off}");
+        rows(&ctx, "SELECT * FROM pagerank(g)").await;
+        assert_eq!(bytes(&ctx), 0, "{off}");
+        rows(&ctx, on).await;
+    }
+    assert_eq!(
+        error(&ctx, "SET ursa.result_cache_limit = 'lots'").await,
+        "'lots' is not a size; write bytes (1048576) or \
+         a number with KiB, MiB, GiB or TiB (8GiB)"
+    );
+}
+
 #[tokio::test]
 async fn unknown_ursa_settings_are_named() {
     let ctx = ursa_engine::new_session();
@@ -194,7 +247,7 @@ async fn unknown_ursa_settings_are_named() {
     );
     assert_eq!(
         error(&ctx, "SHOW ursa.colour").await,
-        "'ursa.colour' is not an Ursa setting. Ursa's settings are: ursa.index_storage_limit, ursa.notices, ursa.max_paths, ursa.build_read_ahead, ursa.graph_max_edges, ursa.index_layout, ursa.remote_cache, ursa.remote_cache_limit, ursa.remote_metadata_ttl, ursa.relabel, ursa.subgraph_mask, ursa.id_output, ursa.match_kernels, ursa.pattern_expand"
+        "'ursa.colour' is not an Ursa setting. Ursa's settings are: ursa.index_storage_limit, ursa.notices, ursa.max_paths, ursa.build_read_ahead, ursa.graph_max_edges, ursa.index_layout, ursa.result_cache, ursa.result_cache_limit, ursa.remote_cache, ursa.remote_cache_limit, ursa.remote_metadata_ttl, ursa.relabel, ursa.subgraph_mask, ursa.id_output, ursa.match_kernels, ursa.pattern_expand"
     );
     // DataFusion's own SHOW is unchanged.
     assert_eq!(
@@ -304,4 +357,26 @@ async fn show_in_a_database_session() {
         rows(&ctx, "RESET ursa.index_storage_limit").await;
     }
     assert!(!std::fs::read_to_string(&db).unwrap().contains("settings"));
+}
+
+/// Unlike DataFusion's, a session has a memory limit from the start, and
+/// `RESET` goes back to it (URSA-231).
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[tokio::test]
+async fn the_memory_limit_has_a_default_and_reset_brings_it_back() {
+    let ctx = ursa_engine::new_session();
+    let show = "SHOW datafusion.runtime.memory_limit";
+    let default = rows(&ctx, show).await;
+    assert!(!default[0].contains("unlimited"), "{default:?}");
+    let set = rows(
+        &ctx,
+        &format!("SET datafusion.runtime.memory_limit = '37M'; {show}"),
+    )
+    .await;
+    assert_eq!(set, ["datafusion.runtime.memory_limit,37M"]);
+    let reset = format!("RESET datafusion.runtime.memory_limit; {show}");
+    assert_eq!(rows(&ctx, &reset).await, default);
+    // A setting next to it is DataFusion's to reset, and leaves it alone.
+    let other = format!("RESET datafusion.runtime.max_temp_directory_size; {show}");
+    assert_eq!(rows(&ctx, &other).await, default);
 }

@@ -32,6 +32,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
 import { resultsChecks } from "./console-results";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 8981);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -58,7 +59,7 @@ async function serve() {
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+    link = fullConsole(printed);
   }
   reader.releaseLock();
   return { server, link, printed };
@@ -76,7 +77,7 @@ let { server, link, printed } = await serve();
 console.log(printed.trim());
 const served = Number(new URL(link).port);
 const base = `http://127.0.0.1:${served}`;
-check(new URL(link).pathname === "/console/", "ursa serve's link opens the console", link);
+check(new URL(link).pathname === "/console/full/", "the full console is at its own address", link);
 check(printed.includes(`The Web Shell is at ${base}/`), "ursa serve says where the shell is", printed);
 
 const browser = await chromium.launch();
@@ -104,7 +105,7 @@ const connected = () => page.waitForFunction(() => (window as any).ursaConsole?.
 // ---------------------------------------------------------------- load
 
 await page.goto(link);
-check(new URL(page.url()).pathname === "/console/" && !page.url().includes("token"), "the link's token leaves the address", page.url());
+check(new URL(page.url()).pathname === "/console/full/" && !page.url().includes("token"), "the link's token leaves the address", page.url());
 await connected();
 check((await text("#connection")).startsWith("Connected"), "the status bar says it is connected", await text("#connection"));
 const hello = await page.evaluate(() => (window as any).ursaConsole.session.hello);
@@ -212,7 +213,7 @@ const tabOrder = await page.evaluate(() => {
   const all = [...document.querySelectorAll<HTMLElement>("button, a[href], [tabindex='0']")].filter((el) => el.offsetParent !== null && !el.closest(".skip-links") && !el.closest('[data-mount="sources"], [data-mount="catalog"], [data-mount="history"]'));
   return all.map((el) => el.id || el.dataset.split || el.className);
 });
-const expected = ["toggle-left", "to-log", "brand", "toggle-right", "theme", "sources-title", "left", "catalog-title", "left-width", "editor-title", "editor-run", "editor-run all", "main", "results-title", "right-width", "inspector-title", "right", "history-title"];
+const expected = ["toggle-left", "to-log", "to-stage", "brand", "toggle-right", "theme", "sources-title", "left", "catalog-title", "left-width", "editor-title", "editor-run", "editor-run all", "main", "results-title", "right-width", "inspector-title", "right", "history-title"];
 check(JSON.stringify(tabOrder) === JSON.stringify(expected), "the focus order follows the layout", tabOrder.join(" "));
 
 // The splitters' keys.

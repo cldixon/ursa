@@ -283,11 +283,11 @@ async fn statistics_return_one_row() {
         .await
         .unwrap(),
         "\
-+---------+---------+---------------------+-------------------+--------------+-----------------+
-| n_nodes | n_edges | density             | avg_degree        | n_components | n_dropped_edges |
-+---------+---------+---------------------+-------------------+--------------+-----------------+
-| 34      | 78      | 0.13903743315508021 | 4.588235294117647 | 1            | 0               |
-+---------+---------+---------------------+-------------------+--------------+-----------------+"
++---------+---------+---------------------+-------------------+--------------+-----------------+--------------------+
+| n_nodes | n_edges | density             | avg_degree        | n_components | n_dropped_edges | result_cache_bytes |
++---------+---------+---------------------+-------------------+--------------+-----------------+--------------------+
+| 34      | 78      | 0.13903743315508021 | 4.588235294117647 | 1            | 0               | 0                  |
++---------+---------+---------------------+-------------------+--------------+-----------------+--------------------+"
     );
     // Without `full`, n_components is NULL.
     assert_eq!(
@@ -328,15 +328,15 @@ async fn statistics_return_one_row() {
         .await
         .unwrap();
     assert!(
-        schema.contains("| n_components    | Int64     | YES         |"),
+        schema.contains("| n_components       | Int64     | YES         |"),
         "{schema}"
     );
     assert!(
-        schema.contains("| n_nodes         | Int64     | NO          |"),
+        schema.contains("| n_nodes            | Int64     | NO          |"),
         "{schema}"
     );
     assert!(
-        schema.contains("| n_dropped_edges | Int64     | NO          |"),
+        schema.contains("| n_dropped_edges    | Int64     | NO          |"),
         "{schema}"
     );
     for (sql, expected) in [
@@ -350,7 +350,8 @@ async fn statistics_return_one_row() {
         ),
         (
             "SELECT * FROM density(karate, weight => weight)",
-            "density() has no parameter 'weight'. Its parameters are: direction",
+            "density() has no parameter 'weight'. Its parameters are: direction, exclude, \
+             exclude_edges, partition",
         ),
     ] {
         assert_eq!(error(&ctx, sql).await, expected, "{sql}");
@@ -486,11 +487,13 @@ async fn weight_errors() {
         ),
         (
             "SELECT * FROM triangle_count(lesmis, weight => weight)",
-            "triangle_count() takes no parameters besides the graph; got 'weight'",
+            "triangle_count() has no parameter 'weight'. Its parameters are: exclude, exclude_edges, \
+             partition",
         ),
         (
             "SELECT * FROM degree(lesmis, weight => weight)",
-            "degree() has no parameter 'weight'. Its parameters are: direction, normalized",
+            "degree() has no parameter 'weight'. Its parameters are: direction, normalized, \
+             exclude, exclude_edges, partition",
         ),
         (
             "SELECT * FROM pagerank(karate, weight => weight)",
@@ -665,6 +668,9 @@ cascade_size,traversal
 sir,traversal
 influence_maximization,traversal
 voterank,traversal
+closeness_top_k,traversal
+harmonic_top_k,traversal
+brokerage_roles,traversal
 algorithms,combinator
 erdos_renyi,generator
 barabasi_albert,generator
@@ -726,7 +732,7 @@ algorithm,41
 combinator,1
 layout,2
 statistic,12
-traversal,39
+traversal,42
 "
     );
     assert_eq!(
@@ -735,7 +741,7 @@ traversal,39
             "SELECT name FROM ursa_functions() WHERE array_has(directions, 'in') ORDER BY name"
         )
         .await,
-        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncascade\ncascade_size\ncloseness\ndegree\ndensity\ndescribe\ndiameter\ndistances\nearliest_arrival\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\nfastrp\nglobal_reaching_centrality\ngroup_betweenness\nharmonic\nhop\ninfluence_maximization\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\npersonalized_pagerank\nrandom_walk\nreaching_centrality\nshortest_path\nsir\nstrength\ntemporal_reach\ntopological_sort\nvoterank\n"
+        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncascade\ncascade_size\ncloseness\ncloseness_top_k\ndegree\ndensity\ndescribe\ndiameter\ndistances\nearliest_arrival\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\nfastrp\nglobal_reaching_centrality\ngroup_betweenness\nharmonic\nharmonic_top_k\nhop\ninfluence_maximization\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\npersonalized_pagerank\nrandom_walk\nreaching_centrality\nshortest_path\nsir\nstrength\ntemporal_reach\ntopological_sort\nvoterank\n"
     );
     // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
     // type.
@@ -821,6 +827,7 @@ personalized_pagerank,max_iter,integer,100
 personalized_pagerank,tol,number,1e-6
 personalized_pagerank,weight,expression,NULL
 personalized_pagerank,direction,string,'out'
+personalized_pagerank,per_seed,boolean,false
 personalized_pagerank,exclude,node ids,NULL
 personalized_pagerank,exclude_edges,query,NULL
 topological_sort,direction,string,'out'
@@ -911,6 +918,9 @@ maximal_cliques,exclude,node ids,NULL
 maximal_cliques,exclude_edges,query,NULL
 rewire,swaps,integer or NULL,NULL
 rewire,direction,string,'out'
+rewire,keep_reciprocal,boolean,false
+rewire,shuffle_reciprocal,boolean,false
+rewire,copies,integer or NULL,NULL
 rewire,seed,integer or NULL,NULL
 rewire,exclude,node ids,NULL
 rewire,exclude_edges,query,NULL
@@ -969,6 +979,21 @@ voterank,k,integer or NULL,10
 voterank,direction,string,'out'
 voterank,exclude,node ids,NULL
 voterank,exclude_edges,query,NULL
+closeness_top_k,k,integer,10
+closeness_top_k,weight,expression,NULL
+closeness_top_k,direction,string,'out'
+closeness_top_k,wf_improved,boolean,true
+closeness_top_k,exclude,node ids,NULL
+closeness_top_k,exclude_edges,query,NULL
+harmonic_top_k,k,integer,10
+harmonic_top_k,weight,expression,NULL
+harmonic_top_k,direction,string,'out'
+harmonic_top_k,exclude,node ids,NULL
+harmonic_top_k,exclude_edges,query,NULL
+brokerage_roles,groups,query,required
+brokerage_roles,expected,boolean,false
+brokerage_roles,exclude,node ids,NULL
+brokerage_roles,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -995,6 +1020,7 @@ distances,predecessor,Int64 or Utf8
 random_walk,walk_id,Int64
 random_walk,step,Int64
 random_walk,id,Int64 or Utf8
+random_walk,start,Int64 or Utf8
 induced_edges,src,Int64 or Utf8
 induced_edges,dst,Int64 or Utf8
 induced_edges,edge,Int64
@@ -1013,6 +1039,7 @@ min_node_cut,id,Int64 or Utf8
 global_min_cut,id,Int64 or Utf8
 global_min_cut,side,Int64
 global_min_cut,cut_weight,Float64
+personalized_pagerank,seed,Int64 or Utf8
 personalized_pagerank,id,Int64 or Utf8
 personalized_pagerank,personalized_pagerank,Float64
 topological_sort,id,Int64 or Utf8
@@ -1079,6 +1106,7 @@ group_betweenness,group_betweenness,Float64
 maximal_cliques,clique,Int64
 maximal_cliques,size,Int64
 maximal_cliques,id,Int64 or Utf8
+rewire,copy,Int64
 rewire,src,Int64 or Utf8
 rewire,dst,Int64 or Utf8
 temporal_reach,id,Int64 or Utf8
@@ -1108,6 +1136,29 @@ influence_maximization,marginal_gain,Float64
 influence_maximization,expected_spread,Float64
 voterank,rank,Int64
 voterank,id,Int64 or Utf8
+closeness_top_k,rank,Int64
+closeness_top_k,id,Int64 or Utf8
+closeness_top_k,closeness,Float64
+harmonic_top_k,rank,Int64
+harmonic_top_k,id,Int64 or Utf8
+harmonic_top_k,harmonic,Float64
+brokerage_roles,id,Int64 or Utf8
+brokerage_roles,coordinator,Int64
+brokerage_roles,itinerant,Int64
+brokerage_roles,gatekeeper,Int64
+brokerage_roles,representative,Int64
+brokerage_roles,liaison,Int64
+brokerage_roles,total,Int64
+brokerage_roles,coordinator_expected,Float64
+brokerage_roles,itinerant_expected,Float64
+brokerage_roles,gatekeeper_expected,Float64
+brokerage_roles,representative_expected,Float64
+brokerage_roles,liaison_expected,Float64
+brokerage_roles,coordinator_z,Float64
+brokerage_roles,itinerant_z,Float64
+brokerage_roles,gatekeeper_z,Float64
+brokerage_roles,representative_z,Float64
+brokerage_roles,liaison_z,Float64
 "
     );
     assert_eq!(
@@ -1125,6 +1176,7 @@ density,Float64,false
 avg_degree,Float64,false
 n_components,Int64,true
 n_dropped_edges,Int64,false
+result_cache_bytes,Int64,false
 "
     );
     // Nothing SQL cannot call is listed, and dtype is not a SQL parameter.
@@ -1216,7 +1268,7 @@ async fn trivial_layouts_are_hidden() {
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
                max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
-               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, algorithms";
+               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, closeness_top_k, harmonic_top_k, brokerage_roles, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

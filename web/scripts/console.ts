@@ -2,10 +2,16 @@
 // beside dist/: `bun run build` calls it. `ursa serve` serves dist-console/
 // before dist/ (and builds both into its binary with the `embed` feature), so
 // the console is at /console/ and the shell at /. The console's files sit in
-// a directory of their own so that the deployed shell, dist/, has none of
-// them.
+// a directory of their own: what is deployed is the hosted Console,
+// dist/console/, which scripts/demo.ts makes from them.
 //
-//   dist-console/console/index.html                web/console/console.html
+//   dist-console/console/index.html                web/console/core.html, the
+//                                                  core page
+//   dist-console/console/full/index.html           web/console/console.html, the
+//                                                  full Console
+//   dist-console/console/examples.js               the example data its menu
+//                                                  has (scripts/examples.ts; the
+//                                                  data is dist/'s, scripts/demo.ts)
 //   dist-console/console/*.js, *.css               web/console/, as they are
 //   dist-console/console/vendor/arrow.mjs          apache-arrow (Apache-2.0),
 //                                                  the Arrow IPC reader, as
@@ -20,6 +26,7 @@
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { WEB } from "./common";
+import { examplesModule } from "./examples";
 
 export const CONSOLE_DIST = join(WEB, "dist-console");
 
@@ -29,9 +36,11 @@ export async function buildConsole(): Promise<void> {
   rmSync(CONSOLE_DIST, { recursive: true, force: true });
   mkdirSync(join(out, "vendor"), { recursive: true });
   for (const file of readdirSync(join(WEB, "console"))) {
-    // console.html is the page at /console/: its index.
-    if (/\.(html|js|css)$/.test(file)) cpSync(join(WEB, "console", file), join(out, file === "console.html" ? "index.html" : file));
+    // Two pages: core.html is the one at /console/, console.html at /console/full/.
+    const to = { "core.html": "index.html", "console.html": join("full", "index.html") }[file] ?? file;
+    if (/\.(html|js|css)$/.test(file)) cpSync(join(WEB, "console", file), join(out, to));
   }
+  await Bun.write(join(out, "examples.js"), examplesModule());
   const ARROW = join(WEB, "node_modules", "apache-arrow");
   const built = await Bun.build({
     entrypoints: [join(ARROW, "Arrow.dom.mjs")],

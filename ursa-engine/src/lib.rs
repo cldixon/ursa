@@ -23,10 +23,12 @@ mod duckdb_functions;
 pub mod error;
 mod file_table;
 pub mod foreign_keys;
+mod freed_memory;
 mod geo_functions;
 pub mod graph;
 pub mod hive;
 mod json_nulls;
+mod memory;
 pub mod notices;
 pub mod options;
 pub mod paths;
@@ -38,12 +40,14 @@ pub mod rows;
 pub mod serial;
 pub mod session_cache;
 pub mod session_files;
+pub mod shared_cte;
 pub mod stores;
 
 pub use blocking::{run_blocking, BlockingError};
 pub use dialect::UrsaDialect;
 pub use error::user_message;
 pub use file_table::{open_file_table, open_files, FileFormat, FileOptions};
+pub use memory::{reset_limit as reset_memory_limit, SETTING as MEMORY_LIMIT};
 pub use stores::{ensure_object_store, ensure_object_store_for};
 
 /// A session with Ursa's defaults.
@@ -60,7 +64,8 @@ pub fn new_session() -> SessionContext {
 }
 
 /// A session with Ursa's file tables over `config`. `information_schema` is
-/// turned on, so `SHOW TABLES` and `SHOW COLUMNS` work.
+/// turned on, so `SHOW TABLES` and `SHOW COLUMNS` work. Its operators hold at
+/// most 80% of the memory there is, or spill or give an error ([`memory`]).
 ///
 /// In the browser (wasm32) the session plans for one partition. DataFusion runs
 /// each extra partition as a spawned Tokio task, and the browser build has no
@@ -74,7 +79,7 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     let config = notices::with_notice_slot(config);
     let config = read_functions::with_read_tables(config);
     let config = foreign_keys::with_foreign_keys(config);
-    let ctx = SessionContext::new_with_config(config);
+    let ctx = SessionContext::new_with_config_rt(config, memory::runtime());
     // Graph schemas are added to and dropped from the unwrapped catalogs.
     graph::registry_of(&ctx).set_catalogs(Arc::clone(ctx.state().catalog_list()));
     // As `SessionContext::enable_url_table` does, with Ursa's factory in place
@@ -109,15 +114,22 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     // that polls it.
     #[cfg(target_arch = "wasm32")]
     let ctx = ctx.with_physical_optimizer_rule(Arc::new(serial::SingleTask));
-    // Last of all: hide the inputs a path search over a held index skips.
+    // Hide the inputs a path search over a held index skips.
     let ctx = ctx.with_physical_optimizer_rule(graph::collapse_held_rule());
+    // Last of all: draw each shared CTE's plan (URSA-233).
+    let ctx = ctx.with_physical_optimizer_rule(Arc::new(shared_cte::Reveal));
     let state = ctx.build();
     // First of the analyzer rules, before type coercion: graph results' id
     // type as `ursa.id_output` says (URSA-78 spike).
     let analyzer: Vec<_> = std::iter::once(graph::id_output_rule())
         .chain(state.analyzer().rules.iter().cloned())
-        // Last: subqueries where the rules that make joins of them look.
-        .chain([Arc::new(planner_fixes::HoistSubqueries) as _])
+        .chain([
+            // Subqueries where the rules that make joins of them look.
+            Arc::new(planner_fixes::HoistSubqueries) as _,
+            // Last: CTEs evaluated once, out of the optimizer's reach
+            // (URSA-233).
+            Arc::new(shared_cte::Seal) as _,
+        ])
         .collect();
     // DataFusion's rules, with the ones that give wrong answers corrected.
     let optimizer = planner_fixes::optimizer_rules(state.optimizers());

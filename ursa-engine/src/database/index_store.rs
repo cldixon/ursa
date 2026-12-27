@@ -558,7 +558,7 @@ impl IndexStore {
                 // A version 6 file differs only in its in-adjacency's chunk:
                 // one without is read, and appended to, as it is.
                 let upgrades = match stored.version {
-                    index_file::VERSION => false,
+                    index_file::VERSION | index_file::VERSION_8 => false,
                     index_file::VERSION_6 => has_incoming,
                     _ => true,
                 };
@@ -1042,7 +1042,7 @@ impl IndexStore {
                 chunks,
                 declined: HashSet::new(),
                 graph: graph.to_string(),
-                version: index_file::VERSION,
+                version: encoded.version(),
             },
         );
         state.live.retain(|_, live| live.index.strong_count() > 0);

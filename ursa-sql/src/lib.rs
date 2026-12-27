@@ -28,6 +28,7 @@ use datafusion::sql::parser::Statement as DFStatement;
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 
 mod copy_options;
+mod cte;
 pub mod database;
 mod duckdb;
 mod foreign_keys;
@@ -192,7 +193,17 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                 statement.as_ref()
             {
                 if let Some(frame) = settings::reset(ctx, name) {
+                    // `ursa.result_cache` and its limit hold from now on.
+                    ursa_engine::graph::obey_result_cache_settings(ctx);
                     return frame;
+                }
+                // Back to Ursa's default limit, not to none.
+                if name
+                    .to_string()
+                    .eq_ignore_ascii_case(ursa_engine::MEMORY_LIMIT)
+                {
+                    ursa_engine::reset_memory_limit(ctx)?;
+                    return graph_ddl::empty(ctx);
                 }
             }
             // `SHOW ursa.<setting>` and `SHOW ALL` with Ursa's settings.
@@ -243,6 +254,11 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                     },
                 },
             };
+            if let DFStatement::Statement(inner) = &written {
+                if matches!(inner.as_ref(), SqlStatement::Set(_)) {
+                    ursa_engine::graph::obey_result_cache_settings(ctx);
+                }
+            }
             if let (Ok(_), Some(pending)) = (&result, foreign_keys) {
                 pending.keep(ctx);
             }
@@ -284,7 +300,9 @@ async fn plan_and_run(ctx: &SessionContext, statement: DFStatement) -> Result<Da
     // `read_csv(...)` and its siblings open their files first: the
     // planner that plans them cannot wait on a listing.
     let reads = ursa_engine::read_functions::open_reads(&state, &statement).await?;
-    let plan = state.statement_to_plan(statement).await?;
+    // A CTE read more than once is evaluated once where that matters
+    // (URSA-233).
+    let plan = cte::plan(&state, statement).await?;
     drop(reads);
     // A column an inner join equates with a node key is one (#431).
     let plan = ursa_engine::graph::provenance::carry_through_joins(plan)?;

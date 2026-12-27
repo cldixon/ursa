@@ -130,6 +130,22 @@ async fn a_database_file_is_attached_in_every_session() {
     let (_, err) = feed(&mut other, 4, "CREATE VIEW more AS SELECT 1;").await;
     assert!(err.contains("is open read-only"), "{err}");
 
+    // One that asks for none (an example's, in the console) has neither its
+    // views nor its catalog to write to.
+    let mut own = server.connect().await;
+    let hello = json!({"protocol": 1, "session": "new", "database": false});
+    let (hello, _) = call(&mut own, 1, "hello", hello, &[]).await;
+    assert_eq!(hello["ok"], true, "{hello}");
+    let (_, err) = feed(&mut own, 2, "CREATE VIEW ties AS SELECT 1 AS mine;").await;
+    assert_eq!(err, "");
+    assert_eq!(value(&mut own, "SELECT mine FROM ties;").await, "1");
+    assert_eq!(value(&mut page, "SELECT count(*) FROM ties;").await, "3");
+    // The shared session always has it.
+    let mut refused = server.connect().await;
+    let hello = json!({"protocol": 1, "session": "shared", "database": false});
+    let (hello, _) = call(&mut refused, 1, "hello", hello, &[]).await;
+    assert_eq!(hello["ok"], false, "{hello}");
+
     // Once the first has closed, a new session has it for writing.
     drop(page);
     drop(other);

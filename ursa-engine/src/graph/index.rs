@@ -76,6 +76,7 @@ use futures::future::BoxFuture;
 use object_store::ObjectStoreExt;
 use ursa_core::{EdgeMask, IdMap, Topology};
 
+use super::result_cache::{IndexResults, ResultCache};
 use super::subgraph::{bare, with_aliases_of};
 use crate::database::mapped::Unverified;
 use crate::database::{database_of_config, IndexKey, IndexStore};
@@ -116,6 +117,15 @@ pub struct GraphIndex {
     /// The edges that conditions in path searches keep, per condition, the
     /// one used last at the end.
     kept_edges: Mutex<Vec<(String, Arc<KeptEdges>)>>,
+    /// The results of algorithms over this index that the session keeps
+    /// (`super::result_cache`), dropped with it; empty for an index the
+    /// session does not keep.
+    results: OnceLock<IndexResults>,
+    /// The index as a graph of two sides, for an edge table between two
+    /// vertex tables (`super::sides`), once a call asked. The keys and which
+    /// table each is of are in the index's own key, so it is the same for
+    /// every call.
+    pub(super) two_sided: OnceLock<Arc<super::sides::TwoSided>>,
 }
 
 /// How many conditions' edges an index holds: a bit per edge each, and for a
@@ -191,7 +201,21 @@ impl GraphIndex {
             one_way: OnceLock::new(),
             views: Default::default(),
             kept_edges: Mutex::default(),
+            results: OnceLock::new(),
+            two_sided: OnceLock::new(),
         }
+    }
+
+    /// Where the results of algorithms over this index are kept, if the
+    /// session keeps the index.
+    pub(super) fn results(&self) -> Option<&IndexResults> {
+        self.results.get()
+    }
+
+    /// Whether `weights` is a column held with this index, its own or a
+    /// filtered subgraph's: one that a later call can read again.
+    pub(super) fn holds_weights(&self, weights: &Arc<Vec<f64>>) -> bool {
+        self.weights.holds(weights) || self.views.holds_weights(weights)
     }
 
     /// The edges the condition `key` keeps, if they are held.
@@ -257,6 +281,9 @@ impl GraphIndex {
     /// order, on every core (URSA-76). It is not kept between results: a
     /// second copy of every id, held as long as the index is (about 1.5 GB at
     /// 40M 32-byte ids), costs more than gathering it again.
+    ///
+    /// `LargeUtf8` for more than 2 GiB of string ids (URSA-45), which a
+    /// result gives in several batches instead (`super::id_batches`).
     pub fn ids_in_original_order(&self) -> Result<ArrayRef> {
         match self.topology.nodes_in_original_order() {
             None => Ok(self.ids.user_id_array()),
@@ -404,6 +431,13 @@ impl WeightCache {
         Some(weights)
     }
 
+    /// Whether `column` is a column of one of the sets held.
+    pub(super) fn holds(&self, column: &Arc<Vec<f64>>) -> bool {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut columns = entries.iter().flat_map(|(_, weights)| weights.iter());
+        columns.any(|held| Arc::ptr_eq(held, column))
+    }
+
     fn all(&self) -> Vec<(String, Weights)> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries
@@ -441,7 +475,9 @@ pub fn fingerprint(plan: &LogicalPlan) -> Option<String> {
     let mut locations: Vec<String> = Vec::new();
     let mut scans: Vec<(String, String)> = Vec::new();
     let _ = plan.apply_with_subqueries(|node| {
-        if node.expressions().iter().any(|e| e.is_volatile()) {
+        // A shared CTE hides what it reads (`crate::shared_cte`).
+        if node.expressions().iter().any(|e| e.is_volatile()) || crate::shared_cte::is_shared(node)
+        {
             cacheable = false;
             return Ok(TreeNodeRecursion::Stop);
         }
@@ -767,6 +803,8 @@ pub struct IndexCache {
     /// since (the in-adjacency, weights) is appended whichever of the cache
     /// and the database a session drops first.
     stores: Mutex<Vec<Weak<IndexStore>>>,
+    /// The results of algorithms over the indexes kept here.
+    results: Arc<ResultCache>,
 }
 
 impl Drop for IndexCache {
@@ -1039,6 +1077,7 @@ impl IndexCache {
         };
         // A failed build leaves the cell empty, so the next query tries again.
         let (builds, loads) = (&self.builds, &self.loads);
+        let results = &self.results;
         cell.get_or_try_init(|| async move {
             if let Some((store, key)) = &stored {
                 let (store, key) = (Arc::clone(store), key.clone());
@@ -1066,6 +1105,7 @@ impl IndexCache {
                             times.map_or(String::new(), |t| format!(": {t}"))
                         )
                     });
+                    let _ = index.results.set(IndexResults::new(results));
                     return Ok(index);
                 }
             }
@@ -1074,7 +1114,9 @@ impl IndexCache {
                 Some((store, key)) => Kept::Stored(Arc::clone(store), key.clone()),
                 None => Kept::InMemory,
             };
-            build_noticed(notifier, info, build, kept).await
+            let index = build_noticed(notifier, info, build, kept).await?;
+            let _ = index.results.set(IndexResults::new(results));
+            Ok(index)
         })
         .await
         .cloned()
@@ -1253,6 +1295,40 @@ pub fn index_loads(ctx: &SessionContext) -> u64 {
         .get_extension::<IndexCache>()
         .map(|c| c.loads())
         .unwrap_or(0)
+}
+
+/// What a session's results of algorithms (`super::result_cache`) have done
+/// so far, and hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResultCacheStats {
+    /// The calls answered from a result held.
+    pub hits: u64,
+    /// The calls computed for want of one, of the functions whose results
+    /// are held.
+    pub misses: u64,
+    /// The bytes held, over every graph.
+    pub bytes: u64,
+}
+
+/// The results of algorithms `ctx` holds: for tests of the cache.
+pub fn result_cache_stats(ctx: &SessionContext) -> ResultCacheStats {
+    ctx.state()
+        .config()
+        .get_extension::<IndexCache>()
+        .map(|c| c.results.stats())
+        .unwrap_or_default()
+}
+
+/// Have the results `ctx` keeps obey `ursa.result_cache` and
+/// `ursa.result_cache_limit` now, after a `SET` of either, and not only at the
+/// next algorithm.
+pub fn obey_result_cache_settings(ctx: &SessionContext) {
+    let state = ctx.state();
+    if let Some(cache) = state.config().get_extension::<IndexCache>() {
+        cache
+            .results
+            .obey(crate::options::result_cache_limit(state.config()));
+    }
 }
 
 #[cfg(test)]

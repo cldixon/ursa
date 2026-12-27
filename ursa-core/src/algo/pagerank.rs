@@ -102,7 +102,7 @@ pub struct PageRank {
 
 impl PageRank {
     /// The result for a graph of no nodes.
-    fn empty() -> PageRank {
+    pub(super) fn empty() -> PageRank {
         PageRank {
             scores: Vec::new(),
             iterations: 0,
@@ -120,7 +120,7 @@ const DELTA_CHUNK: usize = 8192;
 /// count (and thus the output). Fixed-size chunks summed sequentially and combined
 /// in order give the same value every run at any thread count, while staying
 /// parallel across chunks.
-fn l1_delta(a: &[f64], b: &[f64]) -> f64 {
+pub(super) fn l1_delta(a: &[f64], b: &[f64]) -> f64 {
     a.par_chunks(DELTA_CHUNK)
         .zip(b.par_chunks(DELTA_CHUNK))
         .map(|(ac, bc)| ac.iter().zip(bc).map(|(x, y)| (x - y).abs()).sum::<f64>())
@@ -130,7 +130,7 @@ fn l1_delta(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The empty `f64` sum, which every `sum()` starts from.
-fn empty_sum() -> f64 {
+pub(super) fn empty_sum() -> f64 {
     std::iter::empty::<f64>().sum()
 }
 
@@ -236,7 +236,7 @@ impl<'a> Isolated<'a> {
 
 /// What each (compact) node's rank is divided by before it goes along its
 /// kept out-edges: their count, or weighted the sum of their weights.
-enum Split {
+pub(super) enum Split {
     Degrees(Vec<u32>),
     Strengths(Vec<f64>),
 }
@@ -378,7 +378,7 @@ fn power_iterate(
 /// relabel (#541) the heavy nodes are contiguous, and a split by node count
 /// gave one thread most of the edges. Each node's sum is the same in any
 /// block.
-fn pull<'a>(
+pub(super) fn pull<'a>(
     blocks: &'a Blocks,
     d: f64,
     contrib: impl Fn(usize, &[f64]) -> f64 + Sync + 'a,
@@ -568,6 +568,12 @@ const PULL_NODES: usize = 1 << 22;
 const MIN_BUDGET: usize = 64 << 20;
 const BUDGET_PER_NODE: usize = 16;
 
+/// The bytes of bin buffers a push over `width` (compact) nodes is given out
+/// of `budget`.
+pub(super) fn push_budget(width: usize, budget: usize) -> usize {
+    budget.min((BUDGET_PER_NODE * width).max(MIN_BUDGET))
+}
+
 /// Unmasked [`pagerank`] within `budget` bytes of working memory beside the
 /// per-node vectors, rather than the default [`BUDGET`]: the scores are the
 /// same bits at any budget, which the tests check down to one edge per
@@ -605,9 +611,7 @@ fn run(
         return PageRank::empty();
     }
     let edges = mask.map_or(m, EdgeMask::n_kept);
-    let fits = |width: usize| {
-        width <= PULL_NODES && Gathered::bytes(width, edges, weights.is_some()) <= budget
-    };
+    let fits = |width: usize| Gathered::fits(width, edges, weights.is_some(), budget);
     if topo.is_compressed() && fits(n) {
         let linked = linked_nodes(topo, mask);
         let linked = linked.as_ref();
@@ -627,8 +631,7 @@ fn run(
         return pagerank_gathered(topo, &kept, params, linked);
     }
     let kept = Kept::new(topo.out(), mask, weights, true);
-    let chunks = budget.min((BUDGET_PER_NODE * width).max(MIN_BUDGET));
-    pagerank_pushed(topo, &kept, params, linked, chunks)
+    pagerank_pushed(topo, &kept, params, linked, push_budget(width, budget))
 }
 
 /// The edges a run keeps and their weights, by the forward adjacency's
@@ -641,13 +644,13 @@ fn run(
 /// through the slots' rows, while it sets up, and carries them in
 /// [`Gathered`]. Rows grouped by source are in slot order as they are, and
 /// nothing is copied.
-struct Kept<'a> {
+pub(super) struct Kept<'a> {
     keep: Option<SlotMask<'a>>,
-    weights: Option<Weights<'a>>,
+    pub(super) weights: Option<Weights<'a>>,
 }
 
 /// A weighted run's weights.
-struct Weights<'a> {
+pub(super) struct Weights<'a> {
     /// One per edge row.
     rows: &'a [f64],
     /// Each slot's row, unless slot `k` is row `k`.
@@ -669,7 +672,7 @@ impl<'a> Kept<'a> {
     /// The edges of `out` that `mask` keeps, weighted by `weights` per row.
     /// `each_iteration` says the weights are read every iteration, so are
     /// copied into slot order.
-    fn new(
+    pub(super) fn new(
         out: &'a Adjacency,
         mask: Option<&'a EdgeMask>,
         weights: Option<&'a [f64]>,
@@ -688,12 +691,12 @@ impl<'a> Kept<'a> {
 
     /// Whether the run reads slot `k`.
     #[inline(always)]
-    fn keeps(&self, k: usize) -> bool {
+    pub(super) fn keeps(&self, k: usize) -> bool {
         self.keep.as_ref().is_none_or(|keep| keep.keep(k))
     }
 
     /// `f(c, k, t)` for every kept slot `k` of the (compact) sources
-    /// `sources` in the plain adjacency `out`, in order: `c` its source and
+    /// `sources` in the adjacency `out`, in order: `c` its source and
     /// `t` its target's place among the (compact) nodes. A target is looked
     /// up only where its slot is kept: a masked-out edge can go to a node
     /// that is not linked.
@@ -709,6 +712,16 @@ impl<'a> Kept<'a> {
         for c in sources {
             let u = linked.map_or(c as u32, |l| l.nodes()[c]);
             let lo = out.offsets[u as usize] as usize;
+            if out.is_packed() {
+                let mut k = lo;
+                out.for_each_neighbor(u, |t| {
+                    if self.keeps(k) {
+                        f(c, k, at(t));
+                    }
+                    k += 1;
+                });
+                continue;
+            }
             match &self.keep {
                 None => {
                     for (i, &t) in out.plain_neighbors(u).iter().enumerate() {
@@ -727,19 +740,20 @@ impl<'a> Kept<'a> {
     }
 
     /// What the push reads: the mask and the weights in slot order.
-    fn carried(&self) -> Carried<'_> {
+    pub(super) fn carried(&self) -> Carried<'_> {
         Carried {
             keep: self.keep.as_ref(),
             weights: self.weights.as_ref().map(|w| {
                 let slots = w.slots.as_deref();
                 slots.expect("a push's weights are in slot order")
             }),
+            strengths: None,
         }
     }
 
     /// What the (compact) nodes' ranks are divided by: the kept out-edges
     /// of each counted, or weighted their weights summed.
-    fn split(&self, out: &Adjacency, linked: Option<&Linked>) -> Split {
+    pub(super) fn split(&self, out: &Adjacency, linked: Option<&Linked>) -> Split {
         let width = linked.map_or(out.offsets.len() - 1, Linked::len);
         let span = |c: usize| {
             let u = linked.map_or(c, |l| l.nodes()[c] as usize);
@@ -778,7 +792,7 @@ impl<'a> Kept<'a> {
 impl Weights<'_> {
     /// The weight of slot `k`.
     #[inline(always)]
-    fn at(&self, k: usize) -> f64 {
+    pub(super) fn at(&self, k: usize) -> f64 {
         match (&self.slots, self.ids) {
             (Some(slots), _) => slots[k],
             (None, Some(ids)) => self.rows[ids[k] as usize],
@@ -816,7 +830,7 @@ impl Weights<'_> {
 /// [`linked_nodes`] for a run that builds no transpose. Only a node with no
 /// out-edge can be isolated, so when those are too few to be worth a compact
 /// run, the pass over the edges that finds the linked nodes is skipped.
-fn pushed_linked_nodes(topo: &Topology) -> Option<Linked> {
+pub(super) fn pushed_linked_nodes(topo: &Topology) -> Option<Linked> {
     let (n, out) = (topo.n_nodes(), topo.out());
     let sinks = (0..n as u32)
         .into_par_iter()
@@ -874,17 +888,23 @@ const GATHER_TASKS: usize = 8;
 /// two passes over the edges, and a count per run and node while it is made.
 /// A run writes its slots in order, so the edges of one source to one
 /// target are in slot order: by edge row.
-struct Gathered {
+pub(super) struct Gathered {
     /// Node `c`'s in-neighbours are `sources[offsets[c]..offsets[c + 1]]`.
-    offsets: Vec<u64>,
+    pub(super) offsets: Vec<u64>,
     /// Atomic only so that the runs can write it together: each slot is
     /// written once, by one run, and read after.
-    sources: Vec<AtomicU32>,
+    pub(super) sources: Vec<AtomicU32>,
     /// Weighted: the bits of each in-edge's weight, beside its source.
-    weights: Vec<AtomicU64>,
+    pub(super) weights: Vec<AtomicU64>,
 }
 
 impl Gathered {
+    /// Whether a run over `width` (compact) nodes and `m` kept edges pulls
+    /// over one, within `budget` bytes, rather than pushes.
+    pub(super) fn fits(width: usize, m: usize, weighted: bool, budget: usize) -> bool {
+        width <= PULL_NODES && Gathered::bytes(width, m, weighted) <= budget
+    }
+
     /// The bytes it takes to make one over `width` nodes and `m` kept
     /// edges.
     fn bytes(width: usize, m: usize, weighted: bool) -> usize {
@@ -892,7 +912,7 @@ impl Gathered {
             .saturating_add(width.saturating_mul(8 + 4 * GATHER_TASKS))
     }
 
-    fn new(out: &Adjacency, linked: Option<&Linked>, kept: &Kept) -> Gathered {
+    pub(super) fn new(out: &Adjacency, linked: Option<&Linked>, kept: &Kept) -> Gathered {
         let n = out.offsets.len() - 1;
         let m = out.n_slots();
         let width = linked.map_or(n, Linked::len);

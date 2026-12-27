@@ -18,7 +18,7 @@ pub(crate) struct SplitMix64 {
 }
 
 /// What each draw adds to the state.
-const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+pub(super) const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The splitmix64 sequence of `seed` from draw number `i` on: the state only
 /// counts, so any draw can be reached at once.

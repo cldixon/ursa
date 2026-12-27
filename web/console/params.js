@@ -18,6 +18,7 @@
 //   (a number bare, anything else quoted). `$name` may end a longer name:
 //   `season_$measure` is `season_freight`. In a string or a comment it is
 //   left alone, as is a `$name` no line declares.
+// - `@title` names what is drawn, with or without parameters.
 // - FIRST is the choice it starts at, as its label reads; else the first.
 // - The page puts the values in: the engine, the Record and Copy as SQL see
 //   plain SQL, which runs anywhere. A `.graph` may be written over several
@@ -66,7 +67,7 @@ const queried = (value, numeric) => (numeric ? { sql: String(value), label: Stri
 
 /**
  * A statement with parameters, read: {title, params, body}, or null for one
- * with none. Each of `params` is {name, control, from, choices, first}: a
+ * with none and no title (one with only a title has no `params`). Each of `params` is {name, control, from, choices, first}: a
  * query's choices are null until loadChoices(). Throws what is wrong with a
  * declaration.
  */
@@ -103,9 +104,9 @@ export function parseParams(text) {
     if (list) limit(p, list.map(written));
     params.push(p);
   }
-  if (!params.length) return null;
+  if (!params.length && title === null) return null;
   const body = lines.slice(i).join("\n").trim().replace(/;\s*$/, "");
-  if (!body) fail("there is no statement under the @param lines");
+  if (!body) fail(`there is no statement under the ${params.length ? "@param" : "@title"} line${params.length > 1 ? "s" : ""}`);
   for (const p of params) if (!uses(body, p.name)) fail(`$${p.name} is declared, and the statement does not use it`);
   return { title, params, body };
 }

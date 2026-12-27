@@ -20,7 +20,10 @@ mod betweenness;
 mod bfs;
 mod biconnected;
 mod bipartite;
+mod bounded_flow;
 mod brokerage;
+mod brokerage_chance;
+mod brokerage_roles;
 mod centrality;
 mod cliques;
 mod closeness;
@@ -32,7 +35,9 @@ mod components;
 mod dag;
 mod degree;
 pub(crate) mod delta_stepping;
+mod directed_clustering;
 mod distances;
+mod draws;
 mod edge_betweenness;
 mod fastrp;
 mod flow;
@@ -48,6 +53,7 @@ mod influence;
 mod k_paths;
 mod kcore;
 mod label_prop;
+mod label_sync;
 mod laplacian;
 mod layout;
 mod leiden;
@@ -56,11 +62,13 @@ mod linked;
 mod louvain;
 mod mixing;
 mod motifs;
+mod moving;
 mod multilevel;
 mod neighbor_agg;
 mod node_cut;
 mod pagerank;
 mod personalized;
+mod personalized_per_seed;
 mod propagation;
 /// Public because it is independently useful — a deterministic spatial index over
 /// 2-D positions — and because `examples/layout_scaling.rs` times the build
@@ -71,6 +79,8 @@ mod reaching;
 mod rewire;
 mod rng;
 mod robustness;
+mod sampled_closeness;
+mod sampled_harmonic;
 mod similarity;
 mod slot_weights;
 mod spanning_tree;
@@ -78,11 +88,14 @@ mod spread;
 mod subgraph;
 mod subrounds;
 mod temporal;
+mod top_closeness;
 pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
+mod triangle_corners;
 pub mod triangle_match;
 mod trophic;
+mod trophic_eliminate;
 mod undirected;
 mod voterank;
 pub mod walks;
@@ -102,13 +115,16 @@ pub use biconnected::{
     ArticulationPoints, BiconnectedComponents, Bridges, Lowpoint,
 };
 pub use bipartite::{
-    bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
-    ProjectionMetric,
+    bipartite_projection, bipartite_sets, max_matching, max_matching_between, Matching,
+    NotBipartite, Projection, ProjectionMetric,
 };
+pub use bounded_flow::BOUNDED_FLOW_MAX_WORK;
 pub use brokerage::{
     constraint, effective_size, local_bridges, local_bridges_from, local_efficiency, EffectiveSize,
     LocalBridges,
 };
+pub use brokerage_chance::{brokerage_roles_by_chance, RolesByChance};
+pub use brokerage_roles::{brokerage_roles, BrokerageRoles, ROLES as BROKERAGE_ROLES};
 pub use centrality::{
     eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
 };
@@ -128,6 +144,7 @@ pub use dag::{
     find_cycle, longest_path, topological_sort, Cycle, Cyclic, LongestPath, TopologicalOrder,
 };
 pub use degree::degree;
+pub use directed_clustering::{clustering_fagiolo, clustering_graphalytics};
 pub use distances::{distances, distances_from_set_masked, distances_masked, Distances};
 pub use edge_betweenness::{
     edge_betweenness, edge_betweenness_subset, edge_betweenness_weighted, edge_rows,
@@ -135,8 +152,8 @@ pub use edge_betweenness::{
 };
 pub use fastrp::{fastrp, FastRpParams};
 pub use flow::{
-    max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
-    MaxFlow, MAX_HOPS_SUPPORTED,
+    max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, max_flow_value_between,
+    EdgeFlows, FlowError, MaxFlow, MAX_CUT_HOPS,
 };
 pub use generate::{pairs, EdgeBlocks, EdgeModel, OutOfMemory, Rmat};
 pub use global_cut::{global_min_cut, GlobalMinCut, TooMuchWork, GLOBAL_CUT_MAX_WORK};
@@ -154,6 +171,7 @@ pub use kcore::{core_number, core_number_over};
 pub use label_prop::{
     label_propagation, label_propagation_from, label_propagation_weighted, Labels, NO_LABEL,
 };
+pub use label_sync::label_propagation_synchronous;
 pub use laplacian::{
     algebraic_connectivity, fiedler, AlgebraicConnectivity, Fiedler, SpectralParams,
 };
@@ -182,10 +200,15 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
+#[doc(hidden)]
+pub use personalized::personalized_pagerank_serial;
+pub use personalized_per_seed::personalized_pagerank_per_seed;
 pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
 pub use reaching::{reaching_centrality, Reaching, REACHING_EXACT_WORK, REACHING_SAMPLE};
-pub use rewire::rewire;
+pub use rewire::{rewire, rewire_copies, RewireEdges};
 pub use robustness::{attack, Attack, AttackOrder};
+pub use sampled_closeness::{closeness_sampled, ClosenessSample};
+pub use sampled_harmonic::{harmonic_sampled, HarmonicSample};
 pub use similarity::{
     node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,
     Similarities, SimilarityLimits, SimilarityMetric,
@@ -194,6 +217,7 @@ pub use spanning_tree::{spanning_tree, Objective};
 pub use spread::{cascade, cascade_sizes, sir, Cascades, Chance, Epidemic};
 pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
 pub use temporal::{earliest_arrival, temporal_reach, Arrivals, TemporalPath, Timetable};
+pub use top_closeness::{closeness_top_k, harmonic_top_k, TopNodes, TopWork};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
     UndirectedView,

@@ -1,0 +1,478 @@
+{
+  "name": "Who really controls this company?",
+  "about": "The human selects a company on their map and asks who controls it; the agent walks up its direct parents, checks the end against the ultimate parent the register files, writes up the finding, and proposes the way up on the human's map. Asked what would happen without a company, it leaves it out for one call (exclude =>) and counts who loses the top.",
+  "needs": "The database and the drawing of usecases/ownership/console-demo/README.md.",
+  "steps": [
+    {
+      "op": "repeat",
+      "steps": [
+        {
+          "op": "wait.note",
+          "args": {
+            "pending": true
+          },
+          "save": "note",
+          "pause": 0,
+          "say": "Wait for a question in the Record."
+        },
+        {
+          "op": "query",
+          "args": {
+            "sql": [
+              "WITH said AS (",
+              "  SELECT ' ' || regexp_replace(lower(${sql:note.note.text}), '[?.!,;:]', ' ', 'g') || ' ' AS words",
+              "), picked AS (",
+              "  SELECT id AS lei, graph FROM explorer.selection",
+              "  WHERE client = ${sql:note.client.id}",
+              "    AND graph = coalesce(${sql:note.note.anchor.selection.graph}, graph)",
+              "), about AS (",
+              "  SELECT c.lei, c.name, c.below, (SELECT max(graph) FROM picked) AS tab,",
+              "         CASE WHEN c.lei IN (${sql:note.note.anchor.selection.keys}) THEN 1",
+              "              WHEN position(' ' || regexp_replace(lower(c.name), '[?.!,;:]', ' ', 'g') || ' ' IN said.words) > 0 THEN 2",
+              "              WHEN position(lower(c.lei) IN said.words) > 0 THEN 2",
+              "              WHEN p.lei IS NOT NULL THEN 3 END AS how",
+              "  FROM companies c CROSS JOIN said LEFT JOIN (SELECT DISTINCT lei FROM picked) p ON p.lei = c.lei",
+              ")",
+              "SELECT lei, name, tab,",
+              "       regexp_like(${sql:note.note.text}, '(without|remov|gone|sold|clos|fail|leav|disappear)', 'i') AS gone",
+              "FROM about WHERE how IS NOT NULL",
+              "ORDER BY how, length(name) DESC, below DESC, lei LIMIT 1"
+            ]
+          },
+          "save": "asked",
+          "say": "Which company? The one attached to the note, or named in it, or selected. And is it 'who controls it', or 'what without it'?"
+        },
+        {
+          "op": "note.post",
+          "when": "!$asked.row",
+          "args": {
+            "text": "Which company? Select one on your map and attach the selection, or write its name as the register has it."
+          },
+          "say": "No company: say how to ask."
+        },
+        {
+          "op": "title.set",
+          "when": [
+            "$asked.row",
+            "!$titled",
+            "!$hello.title"
+          ],
+          "args": {
+            "title": "Who really controls ${asked.row.name}?"
+          },
+          "save": "titled",
+          "say": "Give the session its question, if it has none."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "SELECT up.distance AS step, c.lei, c.name, c.country",
+              "FROM hop(ownership, seeds => [${sql:asked.row.lei}], steps => 1000, direction => 'out') up",
+              "JOIN companies c ON c.lei = up.id",
+              "ORDER BY up.distance"
+            ]
+          },
+          "save": "chain",
+          "say": "Walk up the direct parents, as far as they go."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "SELECT f.head AS lei, h.name, count(*) AS companies,",
+              "       bool_or(f.lei = ${sql:asked.row.lei}) AS its_own",
+              "FROM filed_heads f JOIN companies h ON h.lei = f.head",
+              "WHERE f.lei = ${sql:asked.row.lei}",
+              "   OR f.lei IN (SELECT id FROM hop(ownership, seeds => [${sql:asked.row.lei}], steps => 1000, direction => 'in'))",
+              "GROUP BY f.head, h.name",
+              "ORDER BY its_own DESC, companies DESC, f.head"
+            ]
+          },
+          "save": "filed",
+          "say": "What does the register itself file as the ultimate parent, of this company and of those under it?"
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "WITH me AS (SELECT * FROM companies WHERE lei = ${sql:asked.row.lei}),",
+              "filed AS (SELECT f.head AS lei, h.name FROM filed_heads f JOIN companies h ON h.lei = f.head",
+              "          WHERE f.lei = ${sql:asked.row.lei}),",
+              "others AS (SELECT ${sql:filed.row.lei} AS lei, ${sql:filed.row.name} AS name, ${sql:filed.row.companies} AS companies),",
+              "way AS (SELECT string_agg(name, ', ' ORDER BY levels DESC) AS names FROM companies WHERE lei IN (${sql:chain.table[*].lei})),",
+              "facts AS (",
+              "  SELECT me.name, me.levels, me.head, me.below, h.name AS head_name,",
+              "         filed.lei AS filed, filed.name AS filed_name,",
+              "         others.lei AS other, others.name AS other_name, others.companies",
+              "  FROM me CROSS JOIN others LEFT JOIN companies h ON h.lei = me.head LEFT JOIN filed ON true",
+              ")",
+              "SELECT",
+              "  CAST(CASE WHEN levels IS NULL THEN 'ring' WHEN levels > 0 THEN 'chain'",
+              "       WHEN filed IS NOT NULL THEN 'gap' WHEN other <> head THEN 'split' ELSE 'top' END AS VARCHAR) AS kind,",
+              "  CAST(CASE WHEN levels IS NULL THEN 'Nobody is at the top of ' || name || ': its owners lead back to itself'",
+              "       WHEN levels > 0 THEN head_name || ' is at the top, ' || levels || CASE levels WHEN 1 THEN ' step' ELSE ' steps' END || ' above ' || name",
+              "       WHEN filed IS NOT NULL THEN name || ' files ' || filed_name || ' as its ultimate parent, and no direct parent'",
+              "       WHEN other <> head THEN name || ' has no parent on file, but ' || companies || ' companies under it name ' || other_name || ' as their ultimate parent'",
+              "       ELSE name || ' is the top: no parent is on file' END AS VARCHAR) AS claim,",
+              "  CAST(CASE WHEN levels IS NULL THEN (${sql:chain.table.length} + 1) || ' in a ring'",
+              "       WHEN levels > 0 THEN levels || CASE levels WHEN 1 THEN ' step' ELSE ' steps' END",
+              "       WHEN filed IS NOT NULL THEN 'no link'",
+              "       WHEN other <> head THEN companies || ' companies'",
+              "       ELSE below || ' companies' END AS VARCHAR) AS value,",
+              "  CAST(CASE WHEN levels IS NULL THEN 'own each other, and nobody is above them'",
+              "       WHEN levels > 0 THEN 'from ' || name || ' up to ' || head_name",
+              "       WHEN filed IS NOT NULL THEN 'between ' || name || ' and the parent it files'",
+              "       WHEN other <> head THEN 'name ' || other_name || ', with no link that leads there'",
+              "       ELSE 'under ' || name END AS VARCHAR) AS label,",
+              "  CAST(CASE WHEN levels IS NULL THEN 'Each names the next as its direct parent. It looks like a filing error.'",
+              "       WHEN levels > 0 THEN 'The chain: ' || names || '. '",
+              "         || CASE WHEN filed = head THEN 'The register files the same ultimate parent.'",
+              "                 WHEN filed IS NULL THEN 'The register files no ultimate parent for it.'",
+              "                 ELSE 'But the register files ' || filed_name || ' as its ultimate parent.' END",
+              "       WHEN filed IS NOT NULL THEN 'The register has no link between the two.'",
+              "       WHEN other <> head THEN 'Walking up stops here. If the two are one group, a parent record is missing: the register cannot say.'",
+              "       ELSE companies || ' of the ' || below || ' companies under it file it as their ultimate parent.' END AS VARCHAR) AS body,",
+              "  CAST(CASE WHEN levels > 0 THEN head WHEN levels = 0 AND filed IS NOT NULL THEN filed",
+              "       WHEN levels = 0 AND other <> head THEN other ELSE ${sql:asked.row.lei} END AS VARCHAR) AS top,",
+              "  head_name AS top_name",
+              "FROM facts CROSS JOIN way"
+            ]
+          },
+          "save": "answer",
+          "say": "Put the walk and the filed answer side by side."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "SELECT coalesce(bool_and(levels IS NOT NULL AND (levels > 0 OR lei = ${sql:answer.row.top})), false) AS tall",
+              "FROM companies WHERE lei IN (${sql:asked.row.lei}, ${sql:chain.table[*].lei}) AND ${sql:chain.table.length} > 0"
+            ]
+          },
+          "save": "shape",
+          "say": "Is it a chain with a top? Then draw it in order, the top first."
+        },
+        {
+          "op": "graph.open",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone",
+            "$shape.row.tall"
+          ],
+          "args": {
+            "text": "SELECT ${sql:answer.row.top} AS seed, lei AS id, levels AS distance FROM companies WHERE lei IN (${sql:asked.row.lei}, ${sql:chain.table[*].lei}) ON ownership SIZE BY below WEIGHT BY carries LAYOUT layers",
+            "new": true,
+            "title": "Who controls ${asked.row.name}"
+          },
+          "save": "mine",
+          "say": "A tab of my own: the company, and everyone above it, a step at a time."
+        },
+        {
+          "op": "graph.open",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone",
+            "!$shape.row.tall"
+          ],
+          "args": {
+            "text": "SELECT lei FROM companies WHERE lei IN (${sql:asked.row.lei}, ${sql:answer.row.top}, ${sql:chain.table[*].lei}) AS nodes(lei) ON ownership SIZE BY below WEIGHT BY carries",
+            "new": true,
+            "title": "Who controls ${asked.row.name}"
+          },
+          "save": "mine",
+          "say": "A tab of my own: the company, and whoever its records name."
+        },
+        {
+          "op": "graph.find",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "graph": "$mine.graph",
+            "command": ".find WHERE lei = ${sql:answer.row.top}"
+          },
+          "say": "Light up the one at the top."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone",
+            "$asked.row.tab",
+            "$chain.table[0]"
+          ],
+          "args": {
+            "sql": [
+              "SELECT (SELECT count(*) FROM companies WHERE lei IN (${sql:chain.table[*].lei})",
+              "          AND lei NOT IN (SELECT id FROM explorer.nodes WHERE graph = ${sql:asked.row.tab})) AS missing",
+              "FROM explorer.nodes",
+              "WHERE graph = ${sql:asked.row.tab} AND id = ${sql:answer.row.top}"
+            ]
+          },
+          "save": "between",
+          "say": "How much of the chain is missing from the asker's map? (.path joins two companies that are both on it.)"
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone"
+          ],
+          "args": {
+            "claim": "$answer.row.claim",
+            "figure": {
+              "value": "$answer.row.value",
+              "label": "$answer.row.label",
+              "nodes": [
+                "$asked.row.lei",
+                "$answer.row.top"
+              ]
+            },
+            "body": "$answer.row.body",
+            "graph": "$mine.graph",
+            "steps": [
+              "$chain.entry",
+              "$filed.entry",
+              "$answer.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding, with the walk as its evidence."
+        },
+        {
+          "op": "proposal.post",
+          "when": [
+            "$asked.row",
+            "!$asked.row.gone",
+            "$asked.row.tab",
+            "$chain.table[0]",
+            "$between.row.missing"
+          ],
+          "args": {
+            "summary": "Show the ${n:between.row.missing|missing company/missing companies} between ${asked.row.name} and ${answer.row.top_name}",
+            "command": ".path ${asked.row.lei} ${answer.row.top} out",
+            "graph": "$asked.row.tab"
+          },
+          "save": "proposal",
+          "say": "Propose the way up on the asker's map."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "WITH me AS (SELECT * FROM companies WHERE lei = ${sql:asked.row.lei}),",
+              "still AS (",
+              "  SELECT id AS lei FROM hop(ownership, seeds => (SELECT head FROM me), steps => 1000,",
+              "                            direction => 'in', exclude => [${sql:asked.row.lei}])",
+              ")",
+              "SELECT c.lei, c.name, c.country",
+              "FROM companies c JOIN me ON c.head = me.head",
+              "WHERE c.lei NOT IN (SELECT lei FROM still) AND c.lei <> me.lei AND c.lei <> me.head",
+              "ORDER BY c.below DESC, c.lei"
+            ]
+          },
+          "save": "lost",
+          "say": "Leave it out for one call: which companies no longer reach the top?"
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone"
+          ],
+          "args": {
+            "sql": [
+              "WITH me AS (SELECT * FROM companies WHERE lei = ${sql:asked.row.lei}),",
+              "held AS (SELECT c.* FROM direct_parents d JOIN companies c ON c.lei = d.src WHERE d.dst = ${sql:asked.row.lei}),",
+              "lost AS (SELECT * FROM companies WHERE lei IN (${sql:lost.table[*].lei}))",
+              "SELECT me.head, h.name AS head_name, h.below AS group_size, me.levels > 0 AS inside,",
+              "       (SELECT count(*) FROM lost) AS lost,",
+              "       (SELECT count(DISTINCT country) FROM lost) AS countries,",
+              "       (SELECT count(*) FROM held) AS held,",
+              "       (SELECT string_agg(name, ' and ') FROM (SELECT name FROM held ORDER BY below DESC, lei LIMIT 2)) AS largest,",
+              "       (SELECT count(*) FROM companies c JOIN me ON c.head = me.head",
+              "        WHERE c.levels > 0 AND c.below > me.below) AS bigger,",
+              "       CAST(CASE WHEN me.head IS NULL THEN me.name || ' is in a ring: it has no top to be cut off from'",
+              "            ELSE 'Without ' || me.name || ', no other company loses its link to the top' END AS VARCHAR) AS nobody,",
+              "       CAST(CASE WHEN me.head IS NULL THEN 'Its owners lead back to itself.' ELSE 'Nothing in the register is held through it.' END AS VARCHAR) AS nobody_why",
+              "FROM me LEFT JOIN companies h ON h.lei = me.head"
+            ]
+          },
+          "save": "toll",
+          "say": "How many, in how many countries, and how few does it hold directly?"
+        },
+        {
+          "op": "graph.open",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]"
+          ],
+          "args": {
+            "text": "SELECT lei FROM companies WHERE lei IN (${sql:asked.row.lei}, ${sql:toll.row.head}, ${sql:lost.table[*].lei}) AS nodes(lei) ON ownership SIZE BY below WEIGHT BY carries",
+            "new": true,
+            "title": "Without ${asked.row.name}"
+          },
+          "save": "mine",
+          "say": "A tab of my own: the top, the company taken out, and those that hang on it."
+        },
+        {
+          "op": "graph.find",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]"
+          ],
+          "args": {
+            "graph": "$mine.graph",
+            "command": ".find WHERE lei IN (${sql:lost.table[*].lei})"
+          },
+          "say": "Light them up."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]",
+            "$asked.row.tab"
+          ],
+          "args": {
+            "sql": [
+              "SELECT id FROM explorer.nodes WHERE graph = ${sql:asked.row.tab} AND id = ${sql:asked.row.lei}"
+            ]
+          },
+          "save": "there",
+          "say": "Is it on the asker's map?"
+        },
+        {
+          "op": "query",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]"
+          ],
+          "args": {
+            "sql": [
+              "SELECT 'Those ' || lost || ' are in ' || countries || CASE countries WHEN 1 THEN ' country' ELSE ' countries' END || ', yet it holds '",
+              "       || CASE WHEN held <= 2 THEN 'only ' || held || ' directly: ' || largest",
+              "               ELSE held || ' directly, ' || largest || ' the largest' END || '. '",
+              "       || CASE bigger WHEN 0 THEN 'No other company below the top carries more.'",
+              "                      WHEN 1 THEN 'One company below the top carries more.'",
+              "                      ELSE bigger || ' companies below the top carry more.' END AS body",
+              "FROM (SELECT ${toll.row.lost} AS lost, ${toll.row.countries} AS countries, ${toll.row.held} AS held,",
+              "             ${sql:toll.row.largest} AS largest, ${toll.row.bigger} AS bigger)"
+            ]
+          },
+          "save": "story",
+          "say": "Say it."
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]"
+          ],
+          "args": {
+            "claim": "Without ${asked.row.name}, ${n:toll.row.lost} of the ${n:toll.row.group_size|company/companies} under ${toll.row.head_name} lose their link to it",
+            "figure": {
+              "value": "${n:toll.row.lost} of ${n:toll.row.group_size}",
+              "label": "lose their link to ${toll.row.head_name}",
+              "nodes": [
+                "$asked.row.lei"
+              ]
+            },
+            "body": "$story.row.body",
+            "graph": "$mine.graph",
+            "steps": [
+              "$lost.entry",
+              "$toll.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding."
+        },
+        {
+          "op": "proposal.post",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "$toll.row.inside",
+            "$lost.table[0]",
+            "$there.row"
+          ],
+          "args": {
+            "summary": "Take ${asked.row.name} off your map, to see what comes loose",
+            "command": ".hide ${asked.row.lei}",
+            "graph": "$asked.row.tab"
+          },
+          "save": "proposal",
+          "say": "Propose the same on the asker's map. Undo brings it back."
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "!$lost.table[0]"
+          ],
+          "args": {
+            "claim": "$toll.row.nobody",
+            "body": "$toll.row.nobody_why",
+            "steps": [
+              "$lost.entry",
+              "$toll.entry"
+            ]
+          },
+          "say": "Nobody: that is a finding too."
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$asked.row",
+            "$asked.row.gone",
+            "!$toll.row.inside",
+            "$lost.table[0]"
+          ],
+          "args": {
+            "claim": "${asked.row.name} is the top itself: without it, the ${n:toll.row.lost|company/companies} under it have no owner in common",
+            "body": "It holds ${n:toll.row.held} of them directly.",
+            "steps": [
+              "$lost.entry",
+              "$toll.entry"
+            ]
+          },
+          "say": "The top itself."
+        }
+      ]
+    }
+  ]
+}

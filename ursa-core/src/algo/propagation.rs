@@ -204,6 +204,11 @@ pub(crate) struct Carried<'a> {
     pub(crate) keep: Option<&'a SlotMask<'a>>,
     /// Each slot's weight: the edge carries it times its source's value.
     pub(crate) weights: Option<&'a [f64]>,
+    /// With `weights`, each (compact) source's out-strength `s`: an edge of
+    /// weight `w` then carries `value * w / s`, computed in that order, or 0
+    /// unless both are above 0. That is personalized PageRank's split
+    /// (URSA-236), which differs in the last bits from `w * (value / s)`.
+    pub(crate) strengths: Option<&'a [f64]>,
 }
 
 impl Carried<'_> {
@@ -533,12 +538,28 @@ fn bin(plan: &Plan, chunk: &Chunk, share: &[f64], low: &mut [u16], val: &mut [f6
         let (of, shift) = (&plan.bins.of[..], plan.bins.shift);
         let carried = plan.carried;
         plan.segments(&plan.blocks[i], &mut Vec::new(), |c, slot, targets| {
+            let s = share[c];
             if carried.is_plain() {
-                scatter(targets, share[c], of, shift, width, held, low, val);
-            } else {
-                scatter_carried(
-                    targets, slot, carried, share[c], of, shift, width, held, low, val,
-                );
+                scatter(targets, s, of, shift, width, held, low, val);
+                return;
+            }
+            let keep = carried.keep;
+            // One loop per way to value an edge.
+            macro_rules! carry {
+                ($value:expr) => {
+                    scatter_carried(
+                        targets, slot, keep, $value, of, shift, width, held, low, val,
+                    )
+                };
+            }
+            let weights = carried.weights.map(|w| &w[slot..slot + targets.len()]);
+            match (weights, carried.strengths) {
+                (None, _) => carry!(|_| s),
+                (Some(w), None) => carry!(|i| super::pagerank::weighted(w[i], s)),
+                (Some(w), Some(strengths)) => {
+                    let strength = strengths[c];
+                    carry!(|i| super::personalized::flow(s, w[i], strength))
+                }
             }
         });
         // What is still held.
@@ -612,14 +633,14 @@ fn count_kept(
 }
 
 /// [`scatter`] with [`Carried`]: `targets[i]` is in slot `slot + i`, is
-/// held only if its slot is kept, and holds its slot's weight times `s`.
+/// held only if its slot is kept, and holds `value(i)`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn scatter_carried(
     targets: &[u32],
     slot: usize,
-    carried: Carried,
-    s: f64,
+    keep: Option<&SlotMask>,
+    value: impl Fn(usize) -> f64,
     of: &[u16],
     shift: u32,
     width: usize,
@@ -629,16 +650,15 @@ fn scatter_carried(
 ) {
     let (fill, next) = (&mut held.fill[..], &mut held.next[..]);
     let (held_low, held_val) = (&mut held.low[..], &mut held.val[..]);
-    let weights = carried.weights.map(|w| &w[slot..slot + targets.len()]);
     for (i, &t) in targets.iter().enumerate() {
-        if carried.keep.is_some_and(|keep| !keep.keep(slot + i)) {
+        if keep.is_some_and(|keep| !keep.keep(slot + i)) {
             continue;
         }
         let b = of[(t >> shift) as usize] as usize;
         let f = fill[b] as usize;
         let at = b * width + f;
         held_low[at] = t as u16;
-        held_val[at] = weights.map_or(s, |w| super::pagerank::weighted(w[i], s));
+        held_val[at] = value(i);
         if f + 1 < width {
             fill[b] = f as u32 + 1;
         } else {

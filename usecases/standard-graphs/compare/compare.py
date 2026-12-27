@@ -33,10 +33,13 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import multiprocessing
 import os
 import sys
 import tempfile
 import time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -93,6 +96,37 @@ def left_out(meta: dict) -> dict[tuple[str, str], str]:
     if meta["weights"] == "none":
         out["", "sssp"] = "the graph has no weights"
     return out
+
+
+def cells(graph: Path, names: list[str], algo: str, limits: engines.Limits) -> list[dict]:
+    """``engines.compare`` for one algorithm, except that running out of memory
+    outside a cell (making GAP's files and checking answers happen here, in NumPy)
+    is a row that says so and not the end of the run."""
+    check = engines.Checker(graph)
+    rec, want = engines.algorithm("ursa", algo, graph, limits)
+    rows = [rec]
+    print(engines.line(rec), flush=True)
+    for engine in names:
+        rec = {"engine": engine, "algo": algo}
+        try:
+            rec, got = engines.algorithm(engine, algo, graph, limits)
+            if got is not None and want is not None:
+                rec["correct"], rec["check"] = check(algo, want, got)
+        except MemoryError as e:
+            why = "no memory left to check it" if rec.get("status") else "no memory left to run it"
+            rec = {**rec, "status": "memory", "note": f"{why}, outside the engine: {e}"}
+        if note := engines.pin_note(rec):
+            rec["note"] = note
+        rows.append(rec)
+        print(engines.line(rec), flush=True)
+    return rows
+
+
+def alone(fn, *args):
+    """``fn`` in a process of its own, so that its memory is given back."""
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as pool:
+        return pool.submit(fn, *args).result()
 
 
 def state(r: dict) -> str:
@@ -205,7 +239,10 @@ def main() -> int:
         print("\n".join(map(validate.line, refs)), flush=True)
     with tempfile.TemporaryDirectory(prefix="standard-graphs-", dir=a.out) as work:
         graph = Path(work) / "graph"
-        meta, params = prepare(data, graph)
+        try:
+            meta, params = alone(prepare, data, graph)
+        except (MemoryError, BrokenProcessPool) as e:
+            sys.exit(f"compare.py: preparing {data.name} for the libraries ran out of memory: {e}")
         skip = left_out(meta)
         names = [e for e in a.engines.split(",") if e and (e, "") not in skip]
         algos = [x for x in a.algos.split(",") if x and ("", x) not in skip]
@@ -218,8 +255,8 @@ def main() -> int:
                 threads=t,
             )
             print(f"-- {params['name']}, {t} thread(s)", flush=True)
-            got = engines.compare(graph, names, algos, limits, say=lambda s: print(s, flush=True))
-            rows += [{**r, "threads": t} for r in got]
+            for algo in algos:
+                rows += [{**r, "threads": t} for r in alone(cells, graph, names, algo, limits)]
     meta.update(
         name=params["name"],
         directed=params["directed"],

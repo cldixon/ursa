@@ -24,9 +24,9 @@
 //! (quadrants 0.57, 0.19, 0.19, 0.05) from a seeded stream, so every run sees
 //! the same graph. The thread count is rayon's (`RAYON_NUM_THREADS`).
 //!
-//! `--kernel label-propagation` runs 20 sweeps (seed 1), serially or, with
-//! `--parallel`, in parallel sub-rounds (#453), and prints the community count
-//! and modularity with the hash. `--planted P` replaces the R-MAT graph with a
+//! `--kernel label-propagation` runs up to `--max-iter` (20) sweeps (seed 1),
+//! serially or, with `--parallel`, in parallel sub-rounds (#453), and prints
+//! the community count and modularity with the hash. `--planted P` replaces the R-MAT graph with a
 //! planted-partition one: `edges / 16` nodes in communities of 16 to 79 nodes,
 //! with P% of the edges drawn between communities.
 //!
@@ -59,6 +59,14 @@
 //! `--kernel triads` is `triad_census` (URSA-189), its result the sixteen
 //! counts.
 //!
+//! `--kernel label-propagation-synchronous`, `clustering-graphalytics`,
+//! `clustering-fagiolo` and `brokerage-roles` (URSA-232) are
+//! `label_propagation_synchronous` (`--max-iter N` rounds, default 10; a
+//! weight per row with `--weighted`), the two directed clustering coefficients
+//! and `brokerage_roles` (`brokerage-roles-by-chance`: its
+//! `brokerage_roles_by_chance`, URSA-244), over `--groups G` groups (default 50) that every node
+//! is in one of at random.
+//!
 //! `--kernel constraint`, `effective-size`, `local-efficiency` and
 //! `local-bridges` (URSA-191) are the functions of those names; `--weighted`
 //! gives the first two a weight per row.
@@ -71,12 +79,16 @@
 //! (URSA-199) are `trophic_levels`, `trophic_incoherence`, `flow_hierarchy`
 //! (these three take `--weighted`) and `reaching_centrality`, along
 //! `--direction` and exact with `--exact`. `--acyclic` points every edge at
-//! the larger of its two node ids, for a graph without cycles.
+//! the larger of its two node ids, for a graph without cycles. `--to-and-fro`
+//! adds the reverse of every edge and drops those into node 0, so that levels
+//! climb from it alone: with `--grid N --rows 1`, a path walked both ways.
+//! `--residual` tells how far `trophic`'s levels are from their equations.
 //!
 //! `--kernel cascade`, `sir`, `voterank` and `influence` (URSA-198) are the
 //! functions of the spread family along `--direction`: `cascade` and `sir` from
 //! the `--sources K` nodes of `bfs`, over `--runs R` runs (1000); `cascade`
-//! and `influence` with `--probability P` (0.1); `sir` with `--beta B` (0.1),
+//! and `influence` with `--probability P` (0.1), or with `--per-row` a chance
+//! per edge row from 0 to `2 P`; `sir` with `--beta B` (0.1),
 //! `--gamma G` (0.5) and `--hops N` steps; `voterank` and `influence` for
 //! `--k K` nodes (10).
 //!
@@ -91,25 +103,63 @@
 //! place of R-MAT, a square grid that wraps round, `edges / 2` nodes, and
 //! `--seam S` two of half the size with `S` rows between them.
 //!
+//! `--kernel max-flow` (URSA-241) is the value of `max_flow` along
+//! `--direction` between ends picked as `min-node-cut`'s, joined or not, over
+//! paths of at most `--hops K` edges (any length without it); `--weighted`
+//! gives it a capacity per row.
+//!
 //! `--kernel rewire` (URSA-194) makes `--swaps S` attempts (default 10 an
-//! edge) over the directed edges, or the pairs with `--undirected`. `--kernel
+//! edge) over the directed edges, or the pairs with `--undirected`, or with
+//! `--keep-reciprocal` the edges with none the other way, or with
+//! `--shuffle-reciprocal` those and the pairs with an edge each way, each
+//! among themselves (URSA-242); `--copies N` makes `N` graphs in parallel
+//! (URSA-232). `--kernel
 //! fastrp` (URSA-196) embeds into `--dimensions D` (128) with the default
 //! iteration weights, or with `--all-iterations` with four that are not 0;
 //! `--weighted` gives it a weight per row, and `--direction both` the
 //! undirected view, built in the first of `--repeat R` runs.
 //!
+//! `--by-degree` numbers the nodes by in-degree, as the engine does, and
+//! prints how many of the in-edges lead to the first 16,384 of them (URSA-235).
+//!
 //! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
+//! `--skew S` draws them toward the low ids, `n x^S` for a uniform `x`, sources
+//! and targets by their own shuffles of the nodes: degrees with a heavy tail
+//! (`S` 1: uniform), and with `--within P` P% of the edges stay within one of
+//! `--groups G` groups of nodes, each with its own hubs. `--in-skew S` is
+//! another `S` for the targets, and `--cut C` leaves out the first C ranks, so
+//! that no hub has most of the edges. To any graph, `--hub P` adds a node that P% of the nodes
+//! have an edge to, and `--pieces C` that many small components of 2 to 5
+//! nodes, as a social network has them (URSA-246).
 //! `--grid N` is the grid of `N x N` nodes instead, or `--rows R` rows of `N`
 //! (`--rows 1`: a path).
 //!
 //! `--kernel algebraic-connectivity` and `fiedler` (URSA-201) run on the
-//! graph's largest connected component, with `--max-iter` and `--tol`.
+//! graph's largest connected component, with `--max-iter` and `--tol`;
+//! `fiedler --save FILE` writes the vector there, as little-endian `f64`s.
 //!
 //! `--kernel temporal` is `temporal_reach` (URSA-197) from each of
 //! `--sources K` sources, picked as for `bfs`, over a time per edge row drawn from the seconds of a year.
 //!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
-//! `--direction` (`out`, the default, `in` or `both`).
+//! `--direction` (`out`, the default, `in` or `both`). `--sample K` estimates
+//! it, or `closeness-weighted`, from `K` sampled nodes picked by `--seed`
+//! (URSA-106), and `--compare 64,256,1024` runs the exact kernel once and
+//! prints how far the estimate from each of those samples is from it (a
+//! `--sample` of every node gives the same scores, sooner on a large graph):
+//!
+//! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel closeness --edges 10000000 --scale 20 --sample 256
+//! ```
+//!
+//! `--kernel harmonic` is unweighted harmonic centrality from the `--sample K`
+//! nodes that closeness would pick, or from every node without it.
+//!
+//! `--kernel closeness-top-k` and `harmonic-top-k` (URSA-218) are the `--k K`
+//! (10) nodes of highest closeness and harmonic centrality, by weight with
+//! `--weighted`. They print how many nodes reach another, how many were
+//! searched from and how many of those searches ran to the end.
 //!
 //! `--keep P` runs `closeness`, `betweenness` and their weighted forms on a
 //! filtered graph: a mask that keeps P% of the edge rows, seeded (URSA-101).
@@ -167,20 +217,24 @@
 
 use std::time::Instant;
 
+use ursa_core::algo::brokerage_roles_by_chance;
 use ursa_core::algo::{
-    algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, cascade,
-    closeness_directed, closeness_weighted_directed, clustering_coefficient, coloring,
+    algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, brokerage_roles,
+    cascade, closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
+    clustering_coefficient, clustering_fagiolo, clustering_graphalytics, coloring,
     connected_components_weak, constraint, core_number, dijkstra_distances, distances_masked,
-    edge_support, effective_size, fastrp, fiedler, flow_hierarchy, global_min_cut, independent_set,
-    influence_maximization, k_hop_distances_masked, label_propagation, label_propagation_weighted,
-    leiden, local_bridges, local_efficiency, louvain, maximal_cliques, min_node_cut,
-    random_walk_with, reaching_centrality, rewire, shortest_path, shortest_path_counted,
-    shortest_path_weighted, sir, temporal_reach, trace, triad_census, triangle_count,
-    trophic_incoherence, trophic_levels, truss_number, voterank, Chance, ColoringStrategy,
-    FastRpParams, LeidenObjective, Rmat, SpectralParams, Timetable, WalkOptions,
+    edge_support, effective_size, fastrp, fiedler, flow_hierarchy, global_min_cut,
+    harmonic_sampled, harmonic_top_k, independent_set, influence_maximization,
+    k_hop_distances_masked, label_propagation, label_propagation_synchronous,
+    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain,
+    max_flow_value_between, maximal_cliques, min_node_cut, random_walk_with, reaching_centrality,
+    rewire_copies, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
+    temporal_reach, trace, triad_census, triangle_count, trophic_incoherence, trophic_levels,
+    truss_number, voterank, Chance, ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges,
+    Rmat, SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
-use ursa_core::{Direction, EdgeMask, Topology};
+use ursa_core::{Direction, EdgeMask, NodeOrder, Topology};
 
 /// splitmix64.
 fn next(state: &mut u64) -> u64 {
@@ -195,6 +249,23 @@ fn next(state: &mut u64) -> u64 {
 fn rmat(edges: usize, scale: u32, seed: u64) -> (Vec<u32>, Vec<u32>) {
     let model = Rmat::graph500(scale);
     (0..edges as u64).map(|i| model.edge(seed, i)).unzip()
+}
+
+/// The Rayleigh quotient of the unit vector `x` under the Laplacian of the
+/// rows of `t`, and the length of its residual as a share of it.
+fn rayleigh(t: &Topology, w: Option<&[f64]>, x: &[f64]) -> (f64, f64) {
+    let (mut lx, mut energy) = (vec![0.0; x.len()], 0.0);
+    for u in 0..x.len() {
+        t.out().for_each_neighbor_row(u as u32, |v, e| {
+            let across = x[u] - x[v as usize];
+            let flow = w.map_or(1.0, |w| w[e as usize]) * across;
+            lx[u] += flow;
+            lx[v as usize] -= flow;
+            energy += flow * across;
+        });
+    }
+    let left = lx.iter().zip(x).map(|(lx, x)| (lx - energy * x).powi(2));
+    (energy, left.sum::<f64>().sqrt() / energy)
 }
 
 /// A planted-partition graph: `edges / 16` nodes cut into consecutive
@@ -365,11 +436,80 @@ fn cpu_seconds() -> Option<f64> {
     None
 }
 
+/// One probability per edge row, if there are any, or `p` for every edge.
+fn chance(rows: &[f64], p: f64) -> Chance<'_> {
+    match rows {
+        [] => Chance::Same(p),
+        rows => Chance::PerRow(rows),
+    }
+}
+
 /// FNV-1a over 64-bit words.
 fn fnv(words: impl Iterator<Item = u64>) -> u64 {
     words.fold(0xCBF2_9CE4_8422_2325, |h, w| {
         (h ^ w).wrapping_mul(0x0000_0100_0000_01B3)
     })
+}
+
+/// Says how far the closeness `estimate` is from the `exact` one: the relative
+/// error of the nodes above zero, of those not far below the highest and of the
+/// 100 highest, and Spearman's rank
+/// correlation over those 100.
+fn say_errors(exact: &[f64], estimate: &ursa_core::algo::ClosenessSample) {
+    let errors = |nodes: &[usize]| {
+        let of = |&v: &usize| (estimate.scores[v] / exact[v] - 1.0).abs();
+        let max = nodes.iter().map(of).fold(0.0, f64::max);
+        (nodes.iter().map(of).sum::<f64>() / nodes.len() as f64, max)
+    };
+    let mut nodes: Vec<usize> = (0..exact.len()).filter(|&v| exact[v] > 0.0).collect();
+    let all = errors(&nodes);
+    // Those that reach much of the graph: a node that reaches a handful has
+    // too few distances in any sample.
+    let top = nodes.iter().map(|&v| exact[v]).fold(0.0, f64::max);
+    let far: Vec<usize> = nodes
+        .iter()
+        .copied()
+        .filter(|&v| exact[v] >= top / 4.0)
+        .collect();
+    let far_errors = errors(&far);
+    let order = |xs: &[f64], nodes: &mut [usize]| {
+        nodes.sort_by(|&a, &b| xs[b].total_cmp(&xs[a]).then(a.cmp(&b)));
+    };
+    order(&estimate.scores, &mut nodes);
+    let highest = nodes[..nodes.len().min(100)].to_vec();
+    order(exact, &mut nodes);
+    let top = &nodes[..nodes.len().min(100)];
+    let kept = top.iter().filter(|v| highest.contains(v)).count();
+    // Ranks from 0, tied scores at their mean rank.
+    let ranks = |xs: &[f64]| -> Vec<f64> {
+        let below = |v: usize| top.iter().filter(|&&u| xs[u] > xs[v]).count();
+        let tied = |v: usize| top.iter().filter(|&&u| xs[u] == xs[v]).count();
+        let rank = |&v: &usize| below(v) as f64 + (tied(v) - 1) as f64 / 2.0;
+        top.iter().map(rank).collect()
+    };
+    let (a, b) = (ranks(exact), ranks(&estimate.scores));
+    let mid = (top.len() - 1) as f64 / 2.0;
+    let dot =
+        |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| (x - mid) * (y - mid)).sum() };
+    let rank = dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt();
+    let top = errors(top);
+    println!(
+        "{} sampled, {} reachable: relative error mean {:.4}, max {:.4} over {} nodes above 0, \
+         mean {:.4}, max {:.4} over the {} at a quarter of the highest or more; of the top 100 mean \
+         {:.4}, max {:.4}, {kept} found, rank correlation {rank:.3}; longest {}, bound {:.3} of it",
+        estimate.sources,
+        estimate.reachable,
+        all.0,
+        all.1,
+        nodes.len(),
+        far_errors.0,
+        far_errors.1,
+        far.len(),
+        top.0,
+        top.1,
+        estimate.longest,
+        ursa_core::algo::ClosenessSample::error(estimate.reachable, exact.len()),
+    );
 }
 
 fn main() {
@@ -448,6 +588,31 @@ fn main() {
         let src: Vec<u32> = (0..edges).map(&mut end).collect();
         let dst = (0..edges).map(end).collect();
         (vertices, src, dst)
+    } else if let Some(skew) = arg(&args, "--skew") {
+        let skew: f64 = skew.parse().expect("a number");
+        let mut st = 42u64;
+        // Odd factors shuffle the nodes of a power of two.
+        let (percent, groups) = (number("--within").unwrap_or(0), number("--groups"));
+        let groups = groups.unwrap_or(50) as u64;
+        let in_skew = arg(&args, "--in-skew").map_or(skew, |s| s.parse().expect("a number"));
+        let cut = number("--cut").unwrap_or(0) as f64;
+        let (src, dst) = (0..edges)
+            .map(|_| {
+                let mut end = |skew: f64, factor: u64| {
+                    let least = (cut / slots as f64).powf(1.0 / skew);
+                    let x = (next(&mut st) >> 11) as f64 / (1u64 << 53) as f64;
+                    let x = least + (1.0 - least) * x;
+                    let rank = (x.powf(skew) * slots as f64 - cut) as u64;
+                    rank.wrapping_mul(factor) % slots as u64
+                };
+                let (u, v) = (end(skew, 0x9E37_79B1), end(in_skew, 0x85EB_CA77));
+                let near = next(&mut st) % 100 < percent as u64;
+                // The group of a node is its id's remainder.
+                let v = if near { v - v % groups + u % groups } else { v };
+                (u as u32, v.min(slots as u64 - 1) as u32)
+            })
+            .unzip();
+        (vertices, src, dst)
     } else if let Some(percent) = number("--local") {
         let (mut st, n) = (42u64, vertices as u64);
         let (src, dst) = (0..edges)
@@ -468,9 +633,40 @@ fn main() {
         }
         (vertices, src, dst)
     };
+    let (vertices, src, dst) = if flag("--hub") || flag("--pieces") {
+        let (mut n, mut src, mut dst): (usize, Vec<u32>, Vec<u32>) = (vertices, src, dst);
+        let mut st = 246u64;
+        if let Some(percent) = number("--hub") {
+            let to = n as u32;
+            let from = (0..to).filter(|_| next(&mut st) % 100 < percent as u64);
+            src.extend(from);
+            dst.resize(src.len(), to);
+            n += 1;
+        }
+        for _ in 0..number("--pieces").unwrap_or(0) {
+            let size = 2 + (next(&mut st) % 4) as usize;
+            for v in n + 1..n + size {
+                src.push(v as u32);
+                dst.push((n + (next(&mut st) % (v - n) as u64) as usize) as u32);
+            }
+            n += size;
+        }
+        (n, src, dst)
+    } else {
+        (vertices, src, dst)
+    };
     let (src, dst) = if args.iter().any(|a| a == "--acyclic") {
         let pairs = src.iter().zip(&dst);
         pairs.map(|(&u, &v)| (u.min(v), u.max(v))).unzip()
+    } else {
+        (src, dst)
+    };
+    let (src, dst) = if args.iter().any(|a| a == "--to-and-fro") {
+        let back = src.iter().zip(&dst).filter(|e| *e.0 != 0);
+        let (from, to): (Vec<u32>, Vec<u32>) = back.map(|(&u, &v)| (v, u)).unzip();
+        let ahead = src.iter().zip(&dst).filter(|e| *e.1 != 0);
+        let ahead = ahead.map(|(&u, &v)| (u, v));
+        ahead.chain(from.into_iter().zip(to)).unzip()
     } else {
         (src, dst)
     };
@@ -489,6 +685,17 @@ fn main() {
         let mut st = 41u64;
         (0..src.len())
             .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0 * spread)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // `--per-row`: the chances of `cascade` and `influence`, one per edge row,
+    // uniform from 0 to twice `--probability`.
+    let probabilities: Vec<f64> = if args.iter().any(|a| a == "--per-row") {
+        let p = arg(&args, "--probability").map_or(0.1, |p| p.parse::<f64>().expect("a number"));
+        let mut st = 53u64;
+        (0..src.len())
+            .map(|_| (next(&mut st) % 1000) as f64 / 500.0 * p)
             .collect()
     } else {
         Vec::new()
@@ -518,7 +725,19 @@ fn main() {
     let mask = mask.as_ref();
     // `--cold` builds the graph again below, after the sources are picked.
     let again = cold.then(|| (src.clone(), dst.clone()));
-    let mut t = Topology::build(vertices, src, dst);
+    let mut t = match flag("--by-degree") {
+        true => {
+            let t = Topology::build_ordered(vertices, src, dst, NodeOrder::InDegree);
+            let first =
+                (0..vertices.min(1 << 14) as u32).map(|v| u64::from(t.incoming().degree(v)));
+            println!(
+                "{} of the in-edges are the first 2^14 nodes'",
+                first.sum::<u64>()
+            );
+            t
+        }
+        false => Topology::build(vertices, src, dst),
+    };
     // Built before timing, as an index read from storage has them.
     // Not for `--cold` triangles or clustering: their graph is read with
     // neither the transpose nor the undirected view built.
@@ -548,9 +767,9 @@ fn main() {
             }
         }
     }
-    // The sources and targets of `min-node-cut`.
+    // The sources and targets of `min-node-cut` and `max-flow`.
     let mut ends: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
-    if kernel == "min-node-cut" {
+    if kernel == "min-node-cut" || kernel == "max-flow" {
         let n = t.n_nodes() as u32;
         let size = number("--set").unwrap_or(1);
         let degree = |u: u32| t.out().degree(u) + t.incoming().degree(u);
@@ -558,6 +777,8 @@ fn main() {
         top.sort_by_key(|&u| std::cmp::Reverse(degree(u)));
         let mut hub = 0;
         let mut st = 207u64;
+        // An edge between the ends leaves no node cut.
+        let cut = kernel == "min-node-cut";
         let hubs = args.iter().any(|a| a == "--hubs");
         while ends.len() < number("--pairs").unwrap_or(1) {
             let mut one = |other: &[u32]| loop {
@@ -569,8 +790,8 @@ fn main() {
                 };
                 let joined = |v: &u32| {
                     *v == u
-                        || t.out().neighbors(u).contains(v)
-                        || t.incoming().neighbors(u).contains(v)
+                        || cut && t.out().neighbors(u).contains(v)
+                        || cut && t.incoming().neighbors(u).contains(v)
                 };
                 if degree(u) > 0 && !other.iter().any(joined) {
                     break u;
@@ -612,6 +833,20 @@ fn main() {
         seed: number("--seed").map(|s| s as u64),
     };
     // `--repeat R`: the kernel R times over on the same graph, each timed.
+    // Closeness from `k` sampled nodes, and against the exact scores.
+    let sampled = |k: usize| {
+        let weights = (kernel == "closeness-weighted").then_some(&w[..]);
+        let share = (k as f64 - 0.5) / vertices as f64;
+        closeness_sampled(&t, weights, mask, dir, true, share, Some(seed))
+    };
+    let compare = |exact: &[f64]| {
+        let Some(counts) = arg(&args, "--compare") else {
+            return;
+        };
+        for k in counts.split(',') {
+            say_errors(exact, &sampled(k.parse().expect("a number")));
+        }
+    };
     for _ in 0..number("--repeat").unwrap_or(1) {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
@@ -666,12 +901,15 @@ fn main() {
                 format!("{colors} colors, result hash {hash:016x}")
             }
             "cascade" => {
-                let chance = Chance::Same(real("--probability", 0.1));
+                let chance = chance(&probabilities, real("--probability", 0.1));
                 let c = cascade(&t, mask, chance, &picked, dir, runs, None);
                 let hash = fnv(c.steps.iter().copied());
+                let hits = fnv(c.reached.iter().map(|&x| u64::from(x)));
                 let reached: u64 = c.reached.iter().map(|&x| u64::from(x)).sum();
                 let mean = reached as f64 / f64::from(runs);
-                format!("{dir:?}, {runs} runs, mean size {mean}, result hash {hash:016x}")
+                format!(
+                    "{dir:?}, {runs} runs, mean size {mean}, result hash {hash:016x} {hits:016x}"
+                )
             }
             "sir" => {
                 let (beta, gamma) = (real("--beta", 0.1), real("--gamma", 0.5));
@@ -680,18 +918,31 @@ fn main() {
                 let mean = e.infections.iter().sum::<u64>() as f64 / f64::from(runs);
                 format!("{dir:?}, {runs} runs, {mean} infected, result hash {hash:016x}")
             }
+            "closeness-top-k" | "harmonic-top-k" => {
+                let (w, k) = (weighted.then_some(&w[..]), k as usize);
+                let top = match kernel.as_str() {
+                    "harmonic-top-k" => harmonic_top_k(&t, w, mask, k, dir),
+                    _ => closeness_top_k(&t, w, mask, k, dir, true),
+                };
+                let score = top.score.iter().map(|s| s.to_bits());
+                let hash = fnv(top.node.iter().map(|&v| u64::from(v)).chain(score));
+                format!("{dir:?}, k {k}, {:?}, result hash {hash:016x}", top.work)
+            }
             "voterank" => {
                 let found = voterank(&t, mask, vertices, Some(k), dir);
                 let hash = fnv(found.iter().map(|&v| u64::from(v)));
                 format!("{dir:?}, {} nodes, result hash {hash:016x}", found.len())
             }
             "influence" => {
-                let chance = Chance::Same(real("--probability", 0.1));
+                let chance = chance(&probabilities, real("--probability", 0.1));
                 let found = influence_maximization(&t, mask, |_| true, chance, k, dir, runs, None);
                 let found = found.expect("the memory");
                 let spread = found.gain.iter().sum::<u64>() as f64 / f64::from(runs);
                 let hash = fnv(found.node.iter().map(|&v| u64::from(v)));
-                format!("{dir:?}, {runs} runs, spread {spread}, result hash {hash:016x}")
+                let gains = fnv(found.gain.iter().copied());
+                format!(
+                    "{dir:?}, {runs} runs, spread {spread}, result hash {hash:016x} {gains:016x}"
+                )
             }
             "independent-set" => {
                 let set = independent_set(&t, mask, number("--seed").map(|s| s as u64));
@@ -704,11 +955,27 @@ fn main() {
                 let hash = fnv(run.levels.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let most = run.levels.iter().flatten().fold(0.0f64, |m, &x| m.max(x));
                 let without = run.levels.iter().filter(|x| x.is_none()).count();
-                format!(
+                let mut said = format!(
                     "largest {most}, {without} without, {} iterations, converged {}, result \
                      hash {hash:016x}",
                     run.iterations, run.converged
-                )
+                );
+                if args.iter().any(|a| a == "--residual") {
+                    let mut worst = 0.0f64;
+                    for v in 0..t.n_nodes() as u32 {
+                        let (mut total, mut sum) = (0.0, 0.0);
+                        t.incoming().for_each_neighbor_row(v, |u, e| {
+                            let w = if weighted { w[e as usize] } else { 1.0 };
+                            total += w;
+                            sum += w * run.levels[u as usize].unwrap_or(f64::NAN);
+                        });
+                        let mean = if total > 0.0 { sum / total } else { 0.0 };
+                        let level = run.levels[v as usize];
+                        worst = level.map_or(worst, |x| worst.max((1.0 + mean - x).abs()));
+                    }
+                    said += &format!(", largest residual {worst:.2e}");
+                }
+                said
             }
             "trophic-incoherence" => {
                 let w = weighted.then_some(&w[..]);
@@ -738,12 +1005,19 @@ fn main() {
             "fiedler" => {
                 let w = weighted.then_some(&w[..]);
                 let run = fiedler(&t, w, mask, solver);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
                 let hash = fnv(run.vector.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let positive = run.vector.iter().flatten().filter(|x| **x > 0.0).count();
                 let (rounds, done) = (run.iterations, run.converged);
+                let x: Vec<f64> = run.vector.iter().map(|x| x.unwrap_or(0.0)).collect();
+                if let Some(file) = arg(&args, "--save") {
+                    let bytes: Vec<u8> = x.iter().flat_map(|x| x.to_le_bytes()).collect();
+                    std::fs::write(file, bytes).expect("the --save file");
+                }
+                let (value, residual) = rayleigh(&t, w, &x);
                 format!(
                     "{positive} nodes positive, {rounds} iterations, converged: {done}, \
-                     result hash {hash:016x}"
+                     quotient {value:e}, residual {residual:.1e} of it, result hash {hash:016x}"
                 )
             }
             "local-efficiency" => {
@@ -765,7 +1039,16 @@ fn main() {
             "rewire" => {
                 let undirected = args.iter().any(|a| a == "--undirected");
                 let swaps = number("--swaps").map(|s| s as u64);
-                let (src, dst) = rewire(&t, mask, !undirected, swaps, 42).expect("memory");
+                let shuffle = args.iter().any(|a| a == "--shuffle-reciprocal");
+                let edges_as = match args.iter().any(|a| a == "--keep-reciprocal") {
+                    true => RewireEdges::KeepReciprocal,
+                    false if shuffle => RewireEdges::ShuffleReciprocal,
+                    false if undirected => RewireEdges::Undirected,
+                    false => RewireEdges::Directed,
+                };
+                let copies = number("--copies").unwrap_or(1) as u32;
+                let (src, dst) =
+                    rewire_copies(&t, mask, edges_as, swaps, copies, 42).expect("memory");
                 stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
                 let hash = fnv(src.iter().chain(&dst).map(|&v| u64::from(v)));
                 format!("{} edges, result hash {hash:016x}", src.len())
@@ -825,6 +1108,20 @@ fn main() {
                 let shown = &sizes[..sizes.len().min(8)];
                 format!("{dir:?}, cuts of {shown:?}, result hash {hash:016x}")
             }
+            "max-flow" => {
+                let w = weighted.then_some(&w[..]);
+                let steps = number("--hops").map(|k| k as u32);
+                let flows: Vec<String> = (ends.iter())
+                    .map(
+                        |(s, d)| match max_flow_value_between(&t, mask, w, s, d, dir, steps) {
+                            Ok(value) => value.to_string(),
+                            Err(e) => e.to_string(),
+                        },
+                    )
+                    .collect();
+                let hash = fnv(flows.iter().flat_map(|f| f.bytes().map(u64::from)));
+                format!("{dir:?}, flows {flows:?}, result hash {hash:016x}")
+            }
             "global-min-cut" => {
                 let w = weighted.then_some(&w[..]);
                 let keep = |v: u32| part.1[v as usize];
@@ -844,6 +1141,43 @@ fn main() {
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("result hash {hash:016x}")
             }
+            "clustering-graphalytics" | "clustering-fagiolo" => {
+                let c = match kernel.as_str() {
+                    "clustering-fagiolo" => clustering_fagiolo(&t, mask),
+                    _ => clustering_graphalytics(&t, mask),
+                };
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("result hash {hash:016x}")
+            }
+            "brokerage-roles" | "brokerage-roles-by-chance" => {
+                let count = number("--groups").unwrap_or(50).max(1) as u64;
+                let mut st = 5u64;
+                let groups: Vec<Option<u32>> = (0..vertices)
+                    .map(|_| Some((next(&mut st) % count) as u32))
+                    .collect();
+                if kernel == "brokerage-roles-by-chance" {
+                    let chance = brokerage_roles_by_chance(&t, mask, &groups);
+                    let bits = chance.iter().flat_map(|c| c.mean.iter().chain(&c.sd));
+                    let hash = fnv(bits.map(|x| x.to_bits()));
+                    format!("result hash {hash:016x}")
+                } else {
+                    let roles = brokerage_roles(&t, mask, &groups);
+                    let mut sums = [0u64; 5];
+                    for (i, &c) in roles.iter().flat_map(|r| r.iter().enumerate()) {
+                        sums[i] += c;
+                    }
+                    let hash = fnv(roles.iter().flatten().copied());
+                    format!("{sums:?}, result hash {hash:016x}")
+                }
+            }
+            "label-propagation-synchronous" => {
+                let rounds = number("--max-iter").unwrap_or(10) as u32;
+                let w = weighted.then_some(&w[..]);
+                let run = label_propagation_synchronous(&t, w, mask, rounds, None);
+                let hash = fnv(run.labels.iter().map(|&l| u64::from(l)));
+                let (sweeps, converged) = (run.sweeps, run.converged);
+                format!("{sweeps} rounds, converged {converged}, result hash {hash:016x}")
+            }
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
                 let frac = (sources as f64 - 0.5) / vertices as f64;
@@ -853,12 +1187,13 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
+                let sweeps = number("--max-iter").unwrap_or(20) as u32;
                 let run = match flag("--weighted") {
-                    true => label_propagation_weighted(&t, &w, mask, 20, Some(1), parallel),
-                    false => label_propagation(&t, mask, 20, Some(1), parallel),
+                    true => label_propagation_weighted(&t, &w, mask, sweeps, Some(1), parallel),
+                    false => label_propagation(&t, mask, sweeps, Some(1), parallel),
                 };
                 communities = Some(run.labels);
-                String::new()
+                format!("{} sweeps, converged {}", run.sweeps, run.converged)
             }
             "random-walk" => {
                 let walks = number("--walks").unwrap_or(vertices).max(1);
@@ -1042,8 +1377,30 @@ fn main() {
                     paths.len()
                 )
             }
+            "closeness" | "closeness-weighted" if number("--sample").is_some() => {
+                let k = number("--sample").unwrap();
+                let c = sampled(k);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                // With every node sampled these are the exact scores.
+                compare(&c.scores);
+                let hash = fnv(c.scores.iter().map(|x| x.to_bits()));
+                format!(
+                    "{dir:?}, {} sampled, longest {}, result hash {hash:016x}",
+                    c.sources, c.longest
+                )
+            }
+            "harmonic" => {
+                let k = number("--sample").unwrap_or(vertices);
+                let share = (k as f64 - 0.5) / vertices as f64;
+                let c = harmonic_sampled(&t, None, mask, dir, share, Some(seed));
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let hash = fnv(c.scores.iter().map(|x| x.to_bits()));
+                format!("{dir:?}, {} sampled, result hash {hash:016x}", c.sources)
+            }
             "closeness-weighted" => {
                 let c = closeness_weighted_directed(&t, &w, mask, dir, true);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                compare(&c);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
@@ -1055,12 +1412,14 @@ fn main() {
             }
             "closeness" => {
                 let c = closeness_directed(&t, mask, dir, true);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                compare(&c);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
             other => {
                 panic!(
-                    "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, \
+                    "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, harmonic, \
                  random-walk, bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
                  betweenness-weighted or none, not {other}"
                 )

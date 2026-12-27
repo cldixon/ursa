@@ -42,6 +42,8 @@ use ursa_core::catalog::{
     ParamSpec, ParamType, Range, Shape, Value,
 };
 
+use super::traversal::TraversalParam;
+
 /// The multi-algorithm table function: `algorithms(g, degree(), c => louvain())`.
 pub const ALGORITHMS: &str = "algorithms";
 
@@ -223,6 +225,14 @@ pub const N_DROPPED_EDGES: OutputSpec = OutputSpec {
     nullable: false,
 };
 
+/// `describe`'s count of the bytes of algorithm results the session keeps for
+/// the graph (URSA-99, `super::result_cache`).
+pub const RESULT_CACHE_BYTES: OutputSpec = OutputSpec {
+    name: "result_cache_bytes",
+    ty: ColumnType::Int64,
+    nullable: false,
+};
+
 /// `articulation_points`' weight stranded (URSA-163): the total of the node
 /// values over the nodes `stranded` counts. A column only when the call
 /// gives node values.
@@ -233,13 +243,14 @@ pub const STRANDED_WEIGHT: OutputSpec = OutputSpec {
 };
 
 /// The columns a call to `spec` returns in SQL, besides `id`: the catalog's,
-/// then for `describe` [`N_DROPPED_EDGES`] and for `articulation_points`
-/// [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
+/// then for `describe` [`N_DROPPED_EDGES`] and [`RESULT_CACHE_BYTES`], and for
+/// `articulation_points` [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
 /// catalog's own, the engine computes it (`kernels`).
 pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
     let mut outputs = spec.outputs.to_vec();
     if spec.name == "describe" {
         outputs.push(N_DROPPED_EDGES);
+        outputs.push(RESULT_CACHE_BYTES);
     }
     if spec.name == "articulation_points" {
         outputs.push(STRANDED_WEIGHT);
@@ -577,6 +588,18 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         "runs",
         &["simulations", "n_runs", "num_runs", "monte_carlo"],
     ),
+    // NetworkX calls this `k`, which already leads to `steps`.
+    (
+        "sample_size",
+        &[
+            "samples",
+            "n_samples",
+            "num_samples",
+            "n_sources",
+            "num_sources",
+            "sampling_size",
+        ],
+    ),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),
     (
@@ -588,6 +611,15 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("max_paths", &["path_limit", "max_results"]),
     ("min_size", &["min", "min_nodes", "min_members"]),
     ("max_cliques", &["clique_limit"]),
+    ("copies", &["n_copies", "replicates", "n_graphs"]),
+    (
+        "keep_reciprocal",
+        &["keep_mutual", "preserve_reciprocity", "keep_dyads"],
+    ),
+    (
+        "shuffle_reciprocal",
+        &["shuffle_mutual", "swap_mutual", "swap_reciprocal"],
+    ),
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),
@@ -795,7 +827,7 @@ fn param_error(spec: &FunctionSpec, e: &ParamError, args: &[(String, Literal)]) 
                 .iter()
                 .find(|(n, _)| n == p)
                 .map(|(_, l)| Given::of_literal(l));
-            unknown_param(spec, p, given)
+            unknown_param(spec, p, given, &[])
         }
         ParamErrorKind::Duplicate => plan(format!("{f}() was given '{p}' more than once")),
         ParamErrorKind::Expected(want) => plan(format!(
@@ -816,6 +848,10 @@ fn param_error(spec: &FunctionSpec, e: &ParamError, args: &[(String, Literal)]) 
                 options.join(", ")
             ))
         }
+        ParamErrorKind::NotWith(other) => plan(format!(
+            "{f}() takes {other} =>, a fraction of the nodes, or {p} =>, a number of them, not \
+             both"
+        )),
         ParamErrorKind::Expression => plan(format!(
             "{f}({p} =>) takes an expression over the edge table's columns; got {}",
             given()
@@ -848,9 +884,17 @@ pub fn range_text(range: &Range) -> Option<String> {
 
 /// "pagerank() has no parameter 'dampng'; did you mean 'damping'? ...":
 /// `given` is the argument's shape, if known, so the suggestion can take it.
-pub fn unknown_param(spec: &FunctionSpec, name: &str, given: Option<Given>) -> DataFusionError {
+/// `also` are the parameters the call takes besides the function's own, such
+/// as [`super::partition::CALL_PARAMS`]; none for a call inside
+/// `algorithms()`, which takes them itself.
+pub fn unknown_param(
+    spec: &FunctionSpec,
+    name: &str,
+    given: Option<Given>,
+    also: &[&TraversalParam],
+) -> DataFusionError {
     let params: Vec<&ParamSpec> = sql_params(spec).collect();
-    if params.is_empty() {
+    if params.is_empty() && also.is_empty() {
         return plan(format!(
             "{}() takes no parameters besides the graph; got '{name}'",
             spec.name
@@ -890,11 +934,16 @@ pub fn unknown_param(spec: &FunctionSpec, name: &str, given: Option<Given>) -> D
             let (n, ty) = (p.name, p.ty);
             Box::new(move |g| takes(n, ty, g)) as Box<dyn Fn(Given) -> bool>
         })
+        .chain(also.iter().map(|p| {
+            let p = **p;
+            Box::new(move |g| p.takes(g)) as Box<dyn Fn(Given) -> bool>
+        }))
         .collect();
-    let entries: Vec<(&str, &dyn Fn(Given) -> bool)> = params
-        .iter()
+    let names = params.iter().map(|p| p.name);
+    let entries: Vec<(&str, &dyn Fn(Given) -> bool)> = names
+        .chain(also.iter().map(|p| p.name))
         .zip(&takers)
-        .map(|(p, t)| (p.name, t.as_ref()))
+        .map(|(name, t)| (name, t.as_ref()))
         .collect();
     plan(unknown_param_text(spec.name, name, given, &entries))
 }
@@ -1288,12 +1337,12 @@ mod tests {
         );
         let spec = lookup("louvain").unwrap();
         assert_eq!(
-            crate::user_message(&unknown_param(spec, "sed", Some(Given::Integer))),
+            crate::user_message(&unknown_param(spec, "sed", Some(Given::Integer), &[])),
             "louvain() has no parameter 'sed'; did you mean 'seed'? Its parameters are: weight, \
              resolution, seed, parallel, level, initial"
         );
         assert_eq!(
-            crate::user_message(&unknown_param(spec, "sed", Some(Given::List))),
+            crate::user_message(&unknown_param(spec, "sed", Some(Given::List), &[])),
             "louvain() has no parameter 'sed'. Its parameters are: weight, resolution, seed, \
              parallel, level, initial"
         );

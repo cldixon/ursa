@@ -1,7 +1,7 @@
 -- The snb property graph for DuckPGQ, over DuckDB tables made from the same
 -- Parquet files ({data} is the size's directory). A many-to-one relationship
 -- gets an edge table of its own, where Ursa reads the node table's column.
-SET active_grammar_extensions = ['duckpgq'];
+
 CREATE TABLE person AS FROM '{data}/person.parquet';
 CREATE TABLE message AS FROM '{data}/message.parquet';
 CREATE TABLE forum AS FROM '{data}/forum.parquet';

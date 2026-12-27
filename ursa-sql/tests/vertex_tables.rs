@@ -125,7 +125,7 @@ async fn edges_to_or_from_no_vertex_are_dropped_and_counted() {
     // 9 is no node: its two edges are dropped, and describe says so.
     assert_eq!(
         ok(&ctx, "SELECT * FROM describe(g, full => true)").await,
-        ["5,3,0.15,0.6,3,2"]
+        ["5,3,0.15,0.6,3,2,0"]
     );
     assert_eq!(
         ok(
@@ -225,7 +225,7 @@ async fn a_node_on_no_edge_reaches_nothing() {
             "SELECT * FROM random_walk(g, seeds => [5], steps => 3, random_seed => 1)"
         )
         .await,
-        ["0,0,5"]
+        ["0,0,5,5"]
     );
     // 9 is no node: from a query, a seed of 9 is skipped and reaches
     // nothing; written as a literal, it is an error (#416).
@@ -386,9 +386,10 @@ async fn a_changed_vertex_file_rebuilds_the_stored_index() {
 
 /// An edge between two vertex tables may go from a string key to an integer
 /// one (DuckPGQ's airline `ticket_flights`, from a text ticket to an integer
-/// flight): `GRAPH_TABLE` joins each end on its own vertex table's key. An
-/// algorithm or a repeated edge never runs over such an edge, whatever its
-/// types, so no node id has to be both.
+/// flight): `GRAPH_TABLE` joins each end on its own vertex table's key. A
+/// repeated edge never runs over such an edge, whatever its types, nor does an
+/// algorithm but those of two-mode graphs, which read both as strings
+/// (`ursa-engine/tests/round18_bipartite.rs`).
 #[tokio::test]
 async fn an_edge_between_two_vertex_tables_may_mix_key_types() {
     let ctx = ursa_engine::new_session();

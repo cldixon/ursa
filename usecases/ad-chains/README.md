@@ -195,9 +195,6 @@ Found with Ursa 0.17.0-dev (e00425e), and worked around in the SQL here:
   outside it, so query 03 names its AD in a `WITH` first.
 - **`IN (SELECT ...)` or `EXISTS`** inside `CASE` or `FILTER` is an error, so
   queries 01 and 09 use joins.
-- **`bipartite_projection` can't run on `applies_to` in the `fleet` graph**,
-  because its two ends are different vertex tables. `setup.sql` defines a
-  second graph without vertex tables for it.
 
 ## Data and licence
 

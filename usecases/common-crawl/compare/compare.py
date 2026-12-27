@@ -73,14 +73,33 @@ TOLERANCE = {"pagerank": 1e-6, "harmonic_cut": 1e-9}
 MODULARITY_GAP = 0.02
 
 
-def read_columns(data: Path, question: str):
-    """Node ids and the two ends of every link, as arrays."""
+def read_links(data: Path, question: str):
+    """The node ids in order, and an iterator over the links: batches of the
+    two ends, as places in that order (32-bit numbers). The cut of the real
+    graph has 93 million links, and its ids run to 126 million."""
+    import numpy as np
     import pyarrow.parquet as pq
 
     top = "top_" if question == "harmonic_cut" else ""
-    nodes = pq.read_table(data / f"{top}nodes.parquet", columns=["id"])["id"].to_numpy()
-    e = pq.read_table(data / f"{top}edges.parquet", columns=["src", "dst"])
-    return nodes, e["src"].to_numpy(), e["dst"].to_numpy()
+    nodes = np.sort(pq.read_table(data / f"{top}nodes.parquet", columns=["id"])["id"].to_numpy())
+
+    def links():
+        f = pq.ParquetFile(data / f"{top}edges.parquet")
+        for b in f.iter_batches(batch_size=1 << 21, columns=["src", "dst"], use_threads=False):
+            yield tuple(
+                np.searchsorted(nodes, b.column(i).to_numpy()).astype(np.uint32) for i in (0, 1)
+            )
+
+    return nodes, links()
+
+
+def read_columns(data: Path, question: str):
+    """The same, with all links at once: node ids, sources, targets."""
+    import numpy as np
+
+    nodes, links = read_links(data, question)
+    src, dst = zip(*links, strict=True)
+    return nodes, np.concatenate(src), np.concatenate(dst)
 
 
 def first_domain(data: Path) -> int:
@@ -102,7 +121,7 @@ def cell_networkx(question: str, data: Path, source: int):
     nodes, src, dst = read_columns(data, question)
     g = nx.DiGraph()
     g.add_nodes_from(nodes.tolist())
-    g.add_edges_from(zip(src.tolist(), dst.tolist(), strict=True))
+    g.add_edges_from(zip(nodes[src].tolist(), nodes[dst].tolist(), strict=True))
     t1 = time.perf_counter()
     if question == "pagerank":
         # NetworkX stops when the L1 change is below n * tol, Ursa below tol.
@@ -125,13 +144,12 @@ def cell_networkit(question: str, data: Path, source: int):
     import numpy as np
 
     t0 = time.perf_counter()
-    nodes, src, dst = read_columns(data, question)
-    # NetworKit's nodes are 0..n-1; a cut's ids are not, so number them.
-    nodes = np.sort(nodes)
-    src, dst = np.searchsorted(nodes, src), np.searchsorted(nodes, dst)
-    if question == "harmonic_cut":  # it measures distance from a node, not to it
-        src, dst = dst, src
-    g = nk.GraphFromCoo((src, dst), n=len(nodes), directed=question != "louvain")
+    nodes, links = read_links(data, question)
+    g = nk.Graph(len(nodes), directed=question != "louvain")
+    # A batch at a time: handing over every link at once needs far more memory.
+    for src, dst in links:
+        # It measures harmonic centrality from a node, not to it.
+        g.addEdges((dst, src) if question == "harmonic_cut" else (src, dst))
     t1 = time.perf_counter()
     if question == "pagerank":
         sinks = nk.centrality.SinkHandling.DistributeSinks
@@ -169,12 +187,21 @@ def cell(engine: str, question: str, data: Path, out: Path) -> None:
     print(json.dumps(rec))
 
 
-def ursa_cell(ursa: str, data: Path, question: str, timeout: float) -> tuple[dict, dict | None]:
+def ursa_cell(
+    ursa: str, data: Path, question: str, timeout: float, index_first: bool
+) -> tuple[dict, dict | None]:
     setup = (USECASE / "setup.sql").read_text().replace("{data}", data.as_posix())
     with tempfile.TemporaryDirectory() as work:
-        r, out = run_ursa(ursa, Path(work) / "cmp.ursa", setup + "\n" + URSA_SQL[question], timeout)
+        db, wall, peak = Path(work) / "cmp.ursa", 0.0, 0
+        if index_first:
+            graph = "top_web" if question == "harmonic_cut" else "web"
+            count = f"SELECT max(degree) AS d FROM degree({graph}, direction => 'in')"
+            r, _ = run_ursa(ursa, db, setup + "\n" + count, timeout)
+            wall, peak, setup = r.wall_s, r.peak_rss_bytes or 0, ""
+        r, out = run_ursa(ursa, db, setup + "\n" + URSA_SQL[question], timeout)
     rec = {"engine": "ursa", "question": question, "status": r.status}
-    rec.update(end_to_end_s=r.wall_s, peak_rss_bytes=r.peak_rss_bytes, error=r.error)
+    peak = max(peak, r.peak_rss_bytes or 0)
+    rec.update(end_to_end_s=round(wall + r.wall_s, 3), peak_rss_bytes=peak, error=r.error)
     if r.status != "ok":
         return rec, None
     kind = float if question in TOLERANCE else int
@@ -256,16 +283,30 @@ def check_gap(question: str, want: dict, got: dict) -> tuple[str, str]:
 
 
 def modularity(data: Path, labels: dict) -> float:
-    import networkx as nx
+    """Newman's modularity on the simple undirected graph, as NetworkX defines
+    it, in NumPy: NetworkX cannot hold the real cut."""
+    import numpy as np
 
     nodes, src, dst = read_columns(data, "louvain")
-    g = nx.Graph()
-    g.add_nodes_from(nodes.tolist())
-    g.add_edges_from(zip(src.tolist(), dst.tolist(), strict=True))
-    groups: dict[object, set] = {}
-    for n in g:
-        groups.setdefault(labels[str(n)], set()).add(n)
-    return nx.community.modularity(g, groups.values())
+    n = len(nodes)
+    pairs = np.minimum(src, dst).astype(np.int64)
+    pairs *= n
+    pairs += np.maximum(src, dst)
+    del src, dst
+    pairs.sort()  # a pair linked both ways is one edge
+    group = np.unique([labels[str(v)] for v in nodes.tolist()], return_inverse=True)[1]
+    links = inside = 0
+    ends = np.zeros(int(group.max()) + 1, dtype=np.int64)
+    last = -1
+    for i in range(0, len(pairs), 1 << 22):
+        part = pairs[i : i + (1 << 22)]
+        new = np.diff(part, prepend=last) != 0
+        last, part = part[-1], part[new]
+        a, b = group[part // n], group[part % n]
+        links += len(part)
+        inside += int((a == b).sum())
+        ends += np.bincount(a, minlength=len(ends)) + np.bincount(b, minlength=len(ends))
+    return inside / links - float(((ends / (2 * links)) ** 2).sum())
 
 
 def check(question: str, want: dict, got: dict, data: Path) -> tuple[str, str]:
@@ -306,10 +347,21 @@ def main() -> int:
         "--ursa", default=shutil.which("ursa") or (str(built) if built.exists() else "ursa")
     )
     ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument(
+        "--index-first",
+        action="store_true",
+        help="ursa: build the stored index in a process of its own (its time is counted),"
+        " which needs less memory at once",
+    )
+    ap.add_argument("--engines", default=",".join(ENGINES), help="default: %(default)s")
+    ap.add_argument("--questions", default=",".join(QUESTIONS), help="default: all")
     ap.add_argument("--cell", choices=QUESTIONS, help=argparse.SUPPRESS)
     ap.add_argument("--engine", choices=ENGINES, help=argparse.SUPPRESS)
     ap.add_argument("--answer", type=Path, help=argparse.SUPPRESS)
     a = ap.parse_args()
+    questions, engines = a.questions.split(","), a.engines.split(",")
+    if not set(questions) <= set(QUESTIONS) or not set(engines) <= set(ENGINES):
+        ap.error(f"--questions are {', '.join(QUESTIONS)}; --engines are {', '.join(ENGINES)}")
     data = a.data.resolve()
     repo = USECASE.parent.parent
     shown = data.relative_to(repo) if data.is_relative_to(repo) else data
@@ -326,26 +378,37 @@ def main() -> int:
     source = first_domain(data)
     edges = a.out.resolve() / "edges.el"
     if a.gap:
-        _, src, dst = read_columns(data, "bfs")
+        # GAP makes a node of every number up to the largest, so number them.
+        import numpy as np
+
+        ids, src, dst = read_columns(data, "bfs")
+        gap_source = int(np.searchsorted(ids, source))
         with open(edges, "w") as f:
-            f.writelines(f"{s} {d}\n" for s, d in zip(src.tolist(), dst.tolist(), strict=True))
+            for i in range(0, len(src), 1 << 20):
+                ends = (x[i : i + (1 << 20)].tolist() for x in (src, dst))
+                f.writelines(f"{s} {d}\n" for s, d in zip(*ends, strict=True))
+        del src, dst
 
     version = subprocess.check_output([a.ursa, "--version"], text=True).strip()
     cells, bad = [], []
-    for q in QUESTIONS:
-        rec, want = ursa_cell(a.ursa, data, q, a.timeout)
+    for q in questions:
+        rec, want = ursa_cell(a.ursa, data, q, a.timeout, a.index_first)
         cells.append(rec)
         print(f"{q:18} ursa       {fmt(rec)}", flush=True)
         if want is None:
             bad.append(f"ursa {q}")
         for engine in ENGINES:
             got = None
-            if (engine, q) in UNSUPPORTED:
+            if engine not in engines:
+                rec = {"engine": engine, "question": q, "status": "not run"}
+            elif (engine, q) in UNSUPPORTED:
                 rec = {"engine": engine, "question": q, "status": "unsupported"}
             elif engine != "gap":
                 rec, got = py_cell(a.python, engine, data, q, a.timeout)
             elif a.gap:
-                rec, got = gap_cell(a.gap.resolve(), edges, q, source, a.timeout)
+                rec, got = gap_cell(a.gap.resolve(), edges, q, gap_source, a.timeout)
+                if got and "top" in got:
+                    got["top"] = [(int(ids[n]), v) for n, v in got["top"]]
             else:
                 rec = {"engine": engine, "question": q, "status": "not installed"}
             if want is not None and got is not None:
@@ -357,7 +420,7 @@ def main() -> int:
                 f"{q:18} {engine:10} {fmt(rec)}  {rec.get('check', '')} {rec.get('detail', '')}",
                 flush=True,
             )
-            fine = rec.get("status") in ("unsupported", "not installed")
+            fine = rec.get("status") in ("unsupported", "not installed", "not run")
             if rec.get("check") != "pass" and not fine:
                 bad.append(f"{engine} {q}")
     edges.unlink(missing_ok=True)
@@ -385,15 +448,16 @@ def main() -> int:
         f"- Threads: OMP_NUM_THREADS={threads or 'unset'} for NetworKit and GAP; Ursa's default",
         "",
         "Seconds. Ursa: the whole process, file to answer. The others: file to answer"
-        " with the kernel alone in brackets; Python's start and imports are not in it.",
+        " with the kernel alone in brackets; Python's start and imports are not in it."
+        + (" Ursa's index was built in a process of its own, counted in its time." * a.index_first),
         "",
         "| Question | ursa | networkit | networkx | gap |",
         "|---|---:|---:|---:|---:|",
     ]
-    for q in QUESTIONS:
+    for q in questions:
         lines.append(f"| {q} | " + " | ".join(fmt(by[(e, q)]) for e in ("ursa", *ENGINES)) + " |")
     lines += ["", "| Question | networkit | networkx | gap |", "|---|---|---|---|"]
-    for q in QUESTIONS:
+    for q in questions:
         got = [by[(e, q)] for e in ENGINES]
         said = [f"{c['check']}: {c['detail']}" if "check" in c else c["status"] for c in got]
         lines.append(f"| {q}, checked | " + " | ".join(said) + " |")

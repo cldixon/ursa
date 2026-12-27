@@ -16,17 +16,18 @@ use super::stats;
 use crate::algo::{algebraic_connectivity, fiedler, SpectralParams};
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
-    biconnected_components_from, bridges_from, closeness_directed, closeness_weighted_directed,
-    clustering_from_degrees, connected_components_strong, connected_components_weak, core_number,
-    degree, edge_betweenness, edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted,
-    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
-    lowpoint, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
-    symmetric_view_weighted, triangles_and_degrees, triangles_only, undirected_edge_rows,
-    undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint, MultilevelParams,
-    PageRankParams,
+    biconnected_components_from, bridges_from, closeness_directed, closeness_sampled,
+    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
+    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
+    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
+    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
+    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
+    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
+    Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{clustering_fagiolo, clustering_graphalytics, label_propagation_synchronous};
 use crate::algo::{coloring, independent_set, ColoringStrategy};
 use crate::algo::{constraint, effective_size, local_bridges_from, local_efficiency};
 use crate::algo::{directed_triangles, dyad_census, node_reciprocity};
@@ -35,6 +36,7 @@ use crate::algo::{fastrp, FastRpParams};
 use crate::algo::{
     flow_hierarchy, reaching_centrality, trophic_incoherence, trophic_levels, Reaching,
 };
+use crate::algo::{harmonic_sampled, ClosenessSample, HarmonicSample};
 use crate::algo::{
     keep_community_numbers, label_propagation_from, label_propagation_weighted, louvain_levels,
     Labels, LouvainLevels, NO_LABEL,
@@ -133,7 +135,7 @@ impl std::error::Error for DispatchError {}
 /// it converged, by a default rather than by the caller's asking. A front
 /// end says it beside the result (the SQL engine as a notice); its
 /// [`Display`](fmt::Display) is the line to say.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Caveat {
     /// An iterative function reached its `max_iter` before its convergence
     /// test passed: `pagerank` (the L1 change under `tol`) or
@@ -154,6 +156,33 @@ pub enum Caveat {
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
     DiameterLowerBound { sources: usize, candidates: usize },
+    /// `closeness` was asked to estimate from a `sample` of `sources` of the
+    /// graph's `nodes`, the longest distance to any of which is `longest`.
+    /// Said although it was asked for: the line states the error.
+    ClosenessEstimate {
+        sources: usize,
+        nodes: usize,
+        /// The sampled nodes that others can reach, which the scores rest on.
+        reachable: usize,
+        longest: f64,
+    },
+    /// `label_propagation` with `synchronous` ran its `max_iter` rounds with
+    /// labels still changing, which more rounds may not end.
+    LabelsStillChanging { rounds: u32 },
+    /// `without` of the graph's `nodes` were given no group, so
+    /// `brokerage_roles` left them out of every chain.
+    NodesWithoutGroup {
+        function: &'static str,
+        without: usize,
+        nodes: usize,
+    },
+    /// [`Caveat::ClosenessEstimate`] of `harmonic`.
+    HarmonicEstimate {
+        sources: usize,
+        nodes: usize,
+        /// The shortest distance above 0 found, if there was any.
+        shortest: Option<f64>,
+    },
     /// `louvain` was asked for a level past its last, which it returned.
     LevelPastLast {
         function: &'static str,
@@ -245,6 +274,99 @@ impl fmt::Display for Caveat {
                 "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
                  pass approximate => false for the exact diameter, which searches from every node"
             ),
+            Caveat::ClosenessEstimate {
+                sources,
+                nodes,
+                reachable,
+                longest,
+            } => {
+                let of = format!("closeness() is an estimate from {sources} of {nodes} nodes");
+                let error = ClosenessSample::error(*reachable, *nodes);
+                if *longest == 0.0 {
+                    return write!(
+                        f,
+                        "{of}, and none of them is at a distance from another node, so every \
+                         score is 0; pass a larger sample"
+                    );
+                }
+                if error >= 1.0 {
+                    return write!(
+                        f,
+                        "{of}, too few to bound its error; pass a larger sample, or leave sample \
+                         out for the exact scores"
+                    );
+                }
+                let isolated = match reachable == sources {
+                    true => String::new(),
+                    false => format!(" ({reachable} that any node reaches)"),
+                };
+                write!(
+                    f,
+                    "{of}{isolated}: at 95% confidence, a node that reaches all {reachable} has \
+                     its average distance within {} of the exact one ({percent:.1}% of {}, the \
+                     longest distance found), one that reaches a quarter of them within twice \
+                     that, and the share of the nodes each reaches is within {percent:.1} points; \
+                     a larger sample is closer",
+                    figure(error * longest),
+                    figure(*longest),
+                    percent = error * 100.0,
+                )
+            }
+            Caveat::LabelsStillChanging { rounds } => write!(
+                f,
+                "label_propagation(synchronous => true): labels were still changing after \
+                 {rounds} round{} (max_iter => {rounds}). Labels updated all at once can swap \
+                 between nodes for ever, so more rounds may not settle them",
+                if *rounds == 1 { "" } else { "s" },
+            ),
+            Caveat::NodesWithoutGroup {
+                function,
+                without,
+                nodes,
+            } => write!(
+                f,
+                "{function}(): {without} of {nodes} nodes have no group, so their counts are \
+                 NULL and no path through or between them is counted"
+            ),
+            Caveat::HarmonicEstimate {
+                sources,
+                nodes,
+                shortest,
+            } => {
+                let of = format!("harmonic() is an estimate from {sources} of {nodes} nodes");
+                let Some(shortest) = shortest else {
+                    return write!(
+                        f,
+                        "{of}, and none of them is at a distance from another node, so every \
+                         score is 0; pass a larger sample"
+                    );
+                };
+                let error = HarmonicSample::error(*sources, *nodes);
+                if error >= 1.0 {
+                    return write!(
+                        f,
+                        "{of}, too few to bound its error; pass a larger sample, or leave sample \
+                         out for the exact scores"
+                    );
+                }
+                // No score is above one term, 1 / distance, for each node.
+                let most = *nodes as f64 / shortest;
+                let what = match *shortest == 1.0 {
+                    true => "the number of nodes".to_string(),
+                    false => format!(
+                        "the number of nodes over {}, the shortest distance found",
+                        figure(*shortest)
+                    ),
+                };
+                write!(
+                    f,
+                    "{of}: at 95% confidence, every score is within {} of the exact one \
+                     ({:.1}% of {}, {what}); a larger sample is closer",
+                    figure(error * most),
+                    error * 100.0,
+                    figure(most),
+                )
+            }
             Caveat::LevelPastLast {
                 function,
                 level,
@@ -333,6 +455,21 @@ impl fmt::Display for Caveat {
     }
 }
 
+/// `x` for a person to read: three significant digits, a whole number whole.
+fn figure(x: f64) -> String {
+    if x.fract() == 0.0 && x < 1e15 {
+        return format!("{x}");
+    }
+    let digits = 2 - x.abs().log10().floor() as i32;
+    if (0..=8).contains(&digits) {
+        format!("{x:.*}", digits as usize)
+    } else if digits < 0 && x < 1e15 {
+        format!("{x:.0}")
+    } else {
+        format!("{x:.2e}")
+    }
+}
+
 /// Evaluates calls over one topology and mask, sharing work between them.
 ///
 /// Calls made through one evaluator share:
@@ -379,6 +516,9 @@ pub struct Evaluator<'a> {
     /// What the calls computed so far have to say about their results, in
     /// the order they were computed; a call computed once says it once.
     caveats: Vec<Caveat>,
+    /// The nodes in the order of their ids, for a call that breaks ties by
+    /// id; `None` is the order of their numbers.
+    id_order: Option<&'a [u32]>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -396,7 +536,17 @@ impl<'a> Evaluator<'a> {
             levels: HashMap::new(),
             transposed: None,
             caveats: Vec::new(),
+            id_order: None,
         }
+    }
+
+    /// This evaluator, told the order of the node ids: every node once, by
+    /// its number, the one of the smallest id first. Read by
+    /// `label_propagation` with `synchronous`, whose ties go to the smallest
+    /// id.
+    pub fn with_id_order(mut self, order: Option<&'a [u32]>) -> Self {
+        self.id_order = order;
+        self
     }
 
     /// What the calls computed since the last time this was asked have to
@@ -430,6 +580,24 @@ impl<'a> Evaluator<'a> {
                     got: w.len(),
                 });
             }
+        }
+        // What a front end refuses in words of its own.
+        match call {
+            Call::ClusteringCoefficient { mode }
+                if *mode != "undirected" && inputs.weights.is_some() =>
+            {
+                return Err(DispatchError::UnexpectedWeights {
+                    function: spec.name,
+                });
+            }
+            Call::LabelPropagation {
+                synchronous: true, ..
+            } if inputs.attribute.is_some() => {
+                return Err(DispatchError::UnexpectedAttribute {
+                    function: spec.name,
+                });
+            }
+            _ => {}
         }
         if let Call::NeighborAgg { direction, agg } = *call {
             let attr = inputs.attribute.ok_or(DispatchError::MissingAttribute {
@@ -619,6 +787,7 @@ impl<'a> Evaluator<'a> {
                 seed,
                 parallel,
                 fixed,
+                synchronous: _,
             } => {
                 let run = label_propagation_from(
                     topo, weights, mask, given, fixed, max_iter, seed, parallel,
@@ -750,12 +919,7 @@ impl<'a> Evaluator<'a> {
                     (_, Some(w)) => pagerank_weighted(topo, w, mask, params),
                     (_, None) => pagerank(topo, mask, params),
                 };
-                if !run.converged {
-                    self.caveats.push(Caveat::NotConverged {
-                        function: "pagerank",
-                        iterations: run.iterations,
-                    });
-                }
+                self.say_if_stopped("pagerank", tol, run.converged, run.iterations);
                 one(Arc::new(Float64Array::from(run.scores)))
             }
             Call::ConnectedComponents { strong } => {
@@ -775,7 +939,15 @@ impl<'a> Evaluator<'a> {
                 let counts = self.triangle_counts();
                 one(Arc::new(UInt64Array::from(counts.to_vec())))
             }
-            Call::ClusteringCoefficient => {
+            Call::ClusteringCoefficient {
+                mode: "graphalytics",
+            } => one(Arc::new(Float64Array::from(clustering_graphalytics(
+                topo, mask,
+            )))),
+            Call::ClusteringCoefficient { mode: "fagiolo" } => {
+                one(Arc::new(Float64Array::from(clustering_fagiolo(topo, mask))))
+            }
+            Call::ClusteringCoefficient { .. } => {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(Float64Array::from(Vec::<f64>::new())));
                 }
@@ -882,27 +1054,64 @@ impl<'a> Evaluator<'a> {
             Call::Closeness {
                 direction,
                 wf_improved,
+                sample,
+                sample_size,
+                seed,
             } => {
-                let scores = match weights {
-                    Some(w) => closeness_weighted_directed(topo, w, mask, direction, wf_improved),
-                    None => closeness_directed(topo, mask, direction, wf_improved),
+                let Some(sample) = share(sample, sample_size, topo.n_nodes()) else {
+                    let scores = match weights {
+                        Some(w) => {
+                            closeness_weighted_directed(topo, w, mask, direction, wf_improved)
+                        }
+                        None => closeness_directed(topo, mask, direction, wf_improved),
+                    };
+                    return one(Arc::new(Float64Array::from(scores)));
                 };
-                one(Arc::new(Float64Array::from(scores)))
+                let found =
+                    closeness_sampled(topo, weights, mask, direction, wf_improved, sample, seed);
+                // With every node sampled the scores are exact.
+                if !found.is_exact() {
+                    self.caveats.push(Caveat::ClosenessEstimate {
+                        sources: found.sources,
+                        nodes: topo.n_nodes(),
+                        reachable: found.reachable,
+                        longest: found.longest,
+                    });
+                }
+                one(Arc::new(Float64Array::from(found.scores)))
             }
-            Call::Harmonic { direction } => {
-                let scores = match weights {
-                    Some(w) => harmonic_weighted(topo, w, mask, direction),
-                    None => harmonic(topo, mask, direction),
+            Call::Harmonic {
+                direction,
+                sample,
+                sample_size,
+                seed,
+            } => {
+                let Some(sample) = share(sample, sample_size, topo.n_nodes()) else {
+                    let scores = match weights {
+                        Some(w) => harmonic_weighted(topo, w, mask, direction),
+                        None => harmonic(topo, mask, direction),
+                    };
+                    return one(Arc::new(Float64Array::from(scores)));
                 };
-                one(Arc::new(Float64Array::from(scores)))
+                let found = harmonic_sampled(topo, weights, mask, direction, sample, seed);
+                if !found.is_exact() {
+                    self.caveats.push(Caveat::HarmonicEstimate {
+                        sources: found.sources,
+                        nodes: topo.n_nodes(),
+                        shortest: found.shortest,
+                    });
+                }
+                one(Arc::new(Float64Array::from(found.scores)))
             }
             Call::Betweenness {
                 sample,
+                sample_size,
                 seed,
                 direction,
                 endpoints: true,
                 ..
             } => {
+                let sample = share(sample, sample_size, topo.n_nodes());
                 let run = |topo: &Topology, w: Option<&[f64]>, mask| {
                     betweenness_with_endpoints(topo, w, mask, sample, seed)
                 };
@@ -925,10 +1134,12 @@ impl<'a> Evaluator<'a> {
             }
             Call::Betweenness {
                 sample,
+                sample_size,
                 seed,
                 direction,
                 ..
             } => {
+                let sample = share(sample, sample_size, topo.n_nodes());
                 let scores = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view counts every unordered
                     // pair twice (once from each end), so halve, as NetworkX does
@@ -957,10 +1168,12 @@ impl<'a> Evaluator<'a> {
             }
             Call::EdgeBetweenness {
                 sample,
+                sample_size,
                 seed,
                 direction,
                 ..
             } => {
+                let sample = share(sample, sample_size, topo.n_nodes());
                 let rows = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view, each pair's two
                     // directed scores averaged (NetworkX's halving).
@@ -1013,10 +1226,24 @@ impl<'a> Evaluator<'a> {
             }
             Call::LabelPropagation {
                 max_iter,
+                synchronous: true,
+                ..
+            } => {
+                let run =
+                    label_propagation_synchronous(topo, weights, mask, max_iter, self.id_order);
+                if !run.converged {
+                    self.caveats
+                        .push(Caveat::LabelsStillChanging { rounds: run.sweeps });
+                }
+                one(Arc::new(UInt32Array::from(run.labels)))
+            }
+            Call::LabelPropagation {
+                max_iter,
                 seed,
                 parallel,
                 // Without labels, nothing to fix.
                 fixed: _,
+                synchronous: false,
             } => {
                 let run = match weights {
                     Some(w) => label_propagation_weighted(topo, w, mask, max_iter, seed, parallel),
@@ -1119,7 +1346,7 @@ impl<'a> Evaluator<'a> {
                 let run = self.spectral(direction, weights, |t, w, m| {
                     eigenvector(t, w, m, max_iter, tol)
                 });
-                self.say_if_not_converged("eigenvector", &run);
+                self.say_if_not_converged("eigenvector", tol, &run);
                 one(Arc::new(Float64Array::from(run.scores)))
             }
             Call::Katz {
@@ -1131,7 +1358,7 @@ impl<'a> Evaluator<'a> {
                 let run = self.spectral(direction, weights, |t, w, m| {
                     katz(t, w, m, alpha, max_iter, tol)
                 });
-                self.say_if_not_converged("katz", &run);
+                self.say_if_not_converged("katz", tol, &run);
                 one(Arc::new(Float64Array::from(run.scores)))
             }
             Call::Fiedler {
@@ -1220,12 +1447,7 @@ impl<'a> Evaluator<'a> {
             }
             Call::Hits { max_iter, tol } => {
                 let run = hits(topo, weights, mask, max_iter, tol);
-                if !run.converged {
-                    self.caveats.push(Caveat::NotConverged {
-                        function: "hits",
-                        iterations: run.iterations,
-                    });
-                }
+                self.say_if_stopped("hits", tol, run.converged, run.iterations);
                 vec![
                     Arc::new(Float64Array::from(run.hubs)),
                     Arc::new(Float64Array::from(run.authorities)),
@@ -1336,19 +1558,47 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn say_if_not_converged(&mut self, function: &'static str, run: &PowerIteration) {
+    /// A caveat for a run that reached its `max_iter` first, where it stops
+    /// once an iteration changes the scores by less than `tol`. No change is
+    /// less than a `tol` of 0: that asks for `max_iter` iterations, and gets
+    /// them (URSA-226).
+    fn say_if_stopped(
+        &mut self,
+        function: &'static str,
+        tol: f64,
+        converged: bool,
+        iterations: u32,
+    ) {
+        if !converged && tol != 0.0 {
+            self.caveats.push(Caveat::NotConverged {
+                function,
+                iterations,
+            });
+        }
+    }
+
+    fn say_if_not_converged(&mut self, function: &'static str, tol: f64, run: &PowerIteration) {
         if run.diverged {
             self.caveats.push(Caveat::Diverged {
                 function,
                 iterations: run.iterations,
             });
-        } else if !run.converged {
-            self.caveats.push(Caveat::NotConverged {
-                function,
-                iterations: run.iterations,
-            });
+        } else {
+            self.say_if_stopped(function, tol, run.converged, run.iterations);
         }
     }
+}
+
+/// The fraction of `nodes` nodes to sample for a `sample`, or for a
+/// `sample_size` in its place; `None` is all of them, the exact kernel, and
+/// so is a `sample_size` of as many or more. The kernels sample the fraction
+/// times the nodes, rounded up: half a node under the number is that number,
+/// whatever the product's last bit.
+fn share(sample: Option<f64>, sample_size: Option<u32>, nodes: usize) -> Option<f64> {
+    sample.or_else(|| {
+        let k = sample_size.filter(|&k| (k as usize) < nodes)?;
+        Some((f64::from(k) - 0.5) / nodes as f64)
+    })
 }
 
 /// The columns of the normalized `call` on a graph of `n` nodes, from those of

@@ -525,7 +525,7 @@ async fn refuses_what_it_cannot_run() {
             "embedding_dimension => 64",
             "fastrp() has no parameter 'embedding_dimension'; did you mean 'dimensions'? Its \
              parameters are: dimensions, iteration_weights, normalization_strength, weight, \
-             direction, seed"
+             direction, seed, exclude, exclude_edges, partition"
                 .to_string(),
         ),
     ] {

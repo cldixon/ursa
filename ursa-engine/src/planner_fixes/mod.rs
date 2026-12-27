@@ -17,6 +17,8 @@
 //! - [`filter_pushdown`]: a filter pushed below a join to another table's
 //!   column of the same name, which dropped rows (URSA-222), and a join that
 //!   waited for ever for a partition no one reads (URSA-230).
+//! - [`build_side`]: a cross join that held its larger side in memory, when no
+//!   column of it is used or its size is not known (URSA-231).
 //! - [`subqueries`]: `EXISTS`, `IN (SELECT …)` and correlated subqueries
 //!   refused outside `WHERE` (URSA-179), and wrong in some conditions of it.
 
@@ -27,11 +29,14 @@ use datafusion::optimizer::OptimizerRule;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::prelude::SessionContext;
 
+mod build_side;
 mod cross_join;
 mod dependencies;
 mod filter_pushdown;
 mod subqueries;
 mod union_schema;
+
+use filter_pushdown::Skipped;
 
 pub(crate) use subqueries::HoistSubqueries;
 pub(crate) use union_schema::{plan_union_schema, with_union_schemas};
@@ -63,10 +68,25 @@ type PhysicalRule = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
 
 /// DataFusion's physical optimizer `rules` with the corrections in place.
 pub(crate) fn physical_optimizer_rules(rules: &[PhysicalRule]) -> Vec<PhysicalRule> {
+    let mut rules = corrected(rules, Skipped::None);
+    if let Some(at) = rules.iter().position(|r| r.name() == build_side::AFTER) {
+        rules.insert(at + 1, Arc::new(build_side::SmallerBuildSide));
+    }
+    rules
+}
+
+/// The session's physical optimizer `rules` for a plan of which some
+/// partitions may never be asked for: a shared CTE's, whose readers may each
+/// read some ([`crate::shared_cte`]).
+pub(crate) fn partly_read_rules(rules: &[PhysicalRule]) -> Vec<PhysicalRule> {
+    corrected(rules, Skipped::Unasked)
+}
+
+fn corrected(rules: &[PhysicalRule], skipped: Skipped) -> Vec<PhysicalRule> {
     rules
         .iter()
         .map(
-            |rule| match filter_pushdown::FilterPushdown::in_place_of(rule.name()) {
+            |rule| match filter_pushdown::FilterPushdown::in_place_of(rule.name(), skipped) {
                 Some(corrected) => Arc::new(corrected) as PhysicalRule,
                 None => Arc::clone(rule),
             },

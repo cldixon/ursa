@@ -1467,7 +1467,8 @@ fuzzing yet.
 
 Today (`ursa-engine/src/database/index_file.rs`): one file per built index
 under `<db>.ursa.d/indexes/<hash>.idx`, magic `URSAIDX\0`, **version 7**
-(version 6 is still read), raw 64-byte-aligned arrays (`u64` offsets, `u32`
+(version 8 for string ids of more than 2 GiB, whose offsets are `i64` rather
+than `i32`, URSA-45; versions 2 to 6 are still read), raw 64-byte-aligned arrays (`u64` offsets, `u32`
 targets, optional edge ids, ids, an open-addressing lookup table, original
 ids after a relabel), the in-adjacency and weights as appended chunks, keyed
 by the edge plan's fingerprint and the identity of its source files.

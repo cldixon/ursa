@@ -21,7 +21,10 @@
 //! | `.path A B [in\|out\|both]` | adds one shortest path between two drawn nodes, the graph's edges among every node, and highlights the path | `shortest_path`, then `induced_edges` |
 //! | `.collapse group:N` | closes group N: its members are hidden | none |
 //! | `.hide ID…` | hides nodes | none |
+//! | `.hide others ID…` | hides every node but these | none |
 //! | `.show ID…` or `.show all` | shows hidden nodes again | none |
+//! | `.pin ID [AT x y]…` | fixes nodes where they are drawn, or at a place | none |
+//! | `.unpin ID…` or `.unpin all` | lets pinned nodes go | none |
 //! | `.undo`, `.redo` | steps the history | none |
 //! | `.graph history` | lists the steps | none |
 //!
@@ -70,6 +73,17 @@
 //! step that opened a group takes its members and their edges away again.
 //! In such a session `.expand` opens groups only.
 //!
+//! # Pins
+//!
+//! Where a node is drawn is the view's; that it is pinned is the session's,
+//! so that every client of the graph, an undo and a graph drawn again from
+//! its bytes have the same pins. They are two number columns of the result,
+//! [`PIN_X`] and [`PIN_Y`]: null for a node that is not pinned, the place in
+//! the layout's units for `.pin ID AT x y`, and infinite for `.pin ID`,
+//! which pins the node wherever the view has it. A view reads them after
+//! each delta, holds the pinned nodes there, and shows neither as a value.
+//! The columns are made by the first pin and gone once its undo is done.
+//!
 //! # Undo
 //!
 //! Every op of a delta carries what its inverse needs, so `.undo` applies
@@ -87,8 +101,8 @@ use datafusion::arrow::datatypes::{DataType, Int64Type, UInt64Type};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use ursa_viz::model::{
-    BatchColumn, BatchValues, EdgeBatch, GraphDelta, GraphResult, Highlights, Key, KeyType,
-    NodeBatch, Op, Path, Provenance, Strings, Values, NO_ROW, NULL,
+    BatchColumn, BatchValues, Column, EdgeBatch, GraphDelta, GraphResult, Highlights, Key, KeyType,
+    NodeBatch, Op, Path, Provenance, Strings, Target, Values, NO_ROW, NULL,
 };
 
 use super::groups::{self, Grouping};
@@ -100,6 +114,11 @@ use crate::graph::registry_of;
 pub const EXPAND_LIMIT: usize = 100;
 /// The most `LIMIT n` may ask for.
 pub const MAX_EXPAND: usize = 5_000;
+
+/// The node columns that say which nodes are pinned, and where: see the
+/// [module](self).
+pub const PIN_X: &str = "pin x";
+pub const PIN_Y: &str = "pin y";
 
 /// Which of a node's edges `.expand` follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,8 +139,11 @@ impl Direction {
     }
 }
 
+/// What `.pin` pins: a node's id, and the place if the command says one.
+pub type Pin = (String, Option<(f32, f32)>);
+
 /// An explore command, read from its line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Expand {
         id: String,
@@ -137,15 +159,21 @@ pub enum Command {
     /// `.collapse group:N`: the group to close.
     Collapse(String),
     Hide(Vec<String>),
+    /// `.hide others ID…`: the ids to keep.
+    HideOthers(Vec<String>),
     /// The ids to show; none for `.show all`.
     Show(Vec<String>),
+    /// Each id to pin, and the place it is pinned at if the command says.
+    Pin(Vec<Pin>),
+    /// The ids to unpin; none for `.unpin all`.
+    Unpin(Vec<String>),
     Undo,
     Redo,
     History,
 }
 
 /// A command and whether it asked for its SQL alone (`--sql`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub command: Command,
     pub sql_only: bool,
@@ -197,12 +225,14 @@ fn words(text: &str) -> Result<Vec<String>> {
 impl Command {
     /// The names of the explore commands, as typed: `.graph` is one only as
     /// `.graph history`.
-    pub const NAMES: [&'static str; 7] = [
+    pub const NAMES: [&'static str; 9] = [
         ".expand",
         ".path",
         ".collapse",
         ".hide",
         ".show",
+        ".pin",
+        ".unpin",
         ".undo",
         ".redo",
     ];
@@ -302,9 +332,25 @@ impl Command {
             }
             ".hide" => {
                 if args.is_empty() {
-                    return plan_err("usage: .hide ID…");
+                    return plan_err("usage: .hide ID… or .hide others ID…");
                 }
-                Command::Hide(args)
+                // Read as typed: a node keyed `others` is named in quotes.
+                let others = rest
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.eq_ignore_ascii_case("others"));
+                if others {
+                    args.remove(0);
+                    if args.is_empty() {
+                        return plan_err(
+                            "usage: .hide others ID…: it hides every node but these, and with \
+                             nodes selected in the graph view it keeps those",
+                        );
+                    }
+                    Command::HideOthers(args)
+                } else {
+                    Command::Hide(args)
+                }
             }
             ".show" => {
                 if args.is_empty() {
@@ -314,6 +360,17 @@ impl Command {
                     Command::Show(Vec::new())
                 } else {
                     Command::Show(args)
+                }
+            }
+            ".pin" => Command::Pin(pins(args)?),
+            ".unpin" => {
+                if args.is_empty() {
+                    return plan_err("usage: .unpin ID… or .unpin all");
+                }
+                if args.len() == 1 && args[0].eq_ignore_ascii_case("all") {
+                    Command::Unpin(Vec::new())
+                } else {
+                    Command::Unpin(args)
                 }
             }
             ".undo" | ".redo" => {
@@ -341,6 +398,34 @@ impl Command {
     }
 }
 
+/// `.pin`'s arguments: ids, each with `AT x y` or without.
+fn pins(args: Vec<String>) -> Result<Vec<Pin>> {
+    const USAGE: &str = "usage: .pin ID [AT x y]…";
+    let mut out = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(id) = args.next() {
+        let at = match args.next_if(|w| w.eq_ignore_ascii_case("at")) {
+            None => None,
+            Some(_) => {
+                let mut number = || {
+                    args.next()
+                        .and_then(|n| n.parse::<f32>().ok())
+                        .filter(|n| n.is_finite())
+                };
+                match (number(), number()) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => return plan_err(format!("AT takes two numbers, x and y; {USAGE}")),
+                }
+            }
+        };
+        out.push((id, at));
+    }
+    if out.is_empty() {
+        return plan_err(USAGE);
+    }
+    Ok(out)
+}
+
 /// One step of an exploration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
@@ -363,9 +448,22 @@ impl Step {
         self.delta.invert()
     }
 
-    /// `+16 nodes, +41 edges`.
+    /// `+16 nodes, +41 edges`; of a step that only pins, `pins only`.
     pub fn summary(&self) -> String {
+        if self.only_pins() {
+            return "pins only".to_string();
+        }
         changed(self.nodes, self.edges)
+    }
+
+    /// Whether the step is a `.pin` or an `.unpin`: no node or edge comes
+    /// or goes.
+    fn only_pins(&self) -> bool {
+        !self.delta.ops.is_empty()
+            && self.delta.ops.iter().all(|op| {
+                matches!(op, Op::SetColumn { target: Target::Nodes, old, new, .. }
+                    if old.as_ref().or(new.as_ref()).is_some_and(|c| c.name == PIN_X || c.name == PIN_Y))
+            })
     }
 }
 
@@ -782,8 +880,8 @@ impl Session {
     ) -> Result<Outcome> {
         let Some(parsed) = Command::parse(line)? else {
             return plan_err(format!(
-                "'{}' is not an explore command; they are .expand, .collapse, .hide, .show, \
-                 .undo, .redo and .graph history",
+                "'{}' is not an explore command; they are .expand, .path, .collapse, .hide, .show, \
+                 .pin, .unpin, .undo, .redo and .graph history",
                 line.trim()
             ));
         };
@@ -820,7 +918,10 @@ impl Session {
             }
             Command::Collapse(id) => self.collapse(&text, &id),
             Command::Hide(ids) => self.set_hidden(&text, &ids, true),
+            Command::HideOthers(ids) => self.hide_others(&text, &ids),
             Command::Show(ids) => self.set_hidden(&text, &ids, false),
+            Command::Pin(pins) => self.pin(&text, &pins),
+            Command::Unpin(ids) => self.unpin(&text, &ids),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::History => Ok(Outcome::said(self.history())),
@@ -863,17 +964,185 @@ impl Session {
         self.step(command, Vec::new(), GraphDelta::new(vec![op]))
     }
 
+    /// `.hide others`: hides every shown node but `ids`. In a grouped
+    /// drawing a group kept keeps its members too, and a member its group.
+    fn hide_others(&mut self, command: &str, ids: &[String]) -> Result<Outcome> {
+        let r = &self.result;
+        let mut keep = vec![false; r.n_nodes()];
+        for id in ids {
+            keep[self.resolve(id)? as usize] = true;
+        }
+        if let Some(groups) = &self.groups {
+            let named = keep.clone();
+            for (i, &g) in self.group_codes().iter().enumerate().skip(groups.len()) {
+                let g = g as usize;
+                if g < groups.len() {
+                    keep[i] |= named[g];
+                    keep[g] |= named[i];
+                }
+            }
+        }
+        let nodes: Vec<u32> = (0..r.n_nodes())
+            .filter(|&i| !keep[i] && !r.node_is_removed(i))
+            .map(|i| i as u32)
+            .collect();
+        if nodes.is_empty() {
+            return Ok(Outcome::said(
+                "Nothing changed: no other node is shown".to_string(),
+            ));
+        }
+        let delta = GraphDelta::new(vec![Op::RemoveNodes(nodes)]);
+        self.step(command, Vec::new(), delta)
+    }
+
+    /// Each node's pin, by slot: null (NaN) for a node that is not pinned,
+    /// infinite for one pinned wherever it is drawn. `None` before the
+    /// first pin.
+    pub fn pins(&self) -> Option<(&[f32], &[f32])> {
+        let of = |name| match &self.result.node_column(name)?.values {
+            Values::F32(v) => Some(v.as_slice()),
+            _ => None,
+        };
+        Some((of(PIN_X)?, of(PIN_Y)?))
+    }
+
+    /// The pins as they are, to change: a value a node, all null before the
+    /// first.
+    fn pins_to_change(&self) -> Result<(Vec<f32>, Vec<f32>)> {
+        match self.pins() {
+            Some((x, y)) => Ok((x.to_vec(), y.to_vec())),
+            None => {
+                let named = |name| self.result.node_column(name).is_some();
+                if named(PIN_X) || named(PIN_Y) {
+                    return plan_err(format!(
+                        "this drawing has a column called '{PIN_X}' or '{PIN_Y}' of its own, and \
+                         pins are kept under those names; give the column another name"
+                    ));
+                }
+                let none = vec![f32::NAN; self.result.n_nodes()];
+                Ok((none.clone(), none))
+            }
+        }
+    }
+
+    /// The step that makes the pins `x` and `y`.
+    fn set_pins(
+        &mut self,
+        command: &str,
+        x: Vec<f32>,
+        y: Vec<f32>,
+        said: String,
+    ) -> Result<Outcome> {
+        let r = &self.result;
+        let first = r.node_columns().len() as u32;
+        // Both ops are made for the result as it is now: the second column
+        // is added after the first.
+        let op = |name: &str, at: u32, values: Vec<f32>| {
+            let index = r.node_columns().iter().position(|c| c.name == name);
+            Op::SetColumn {
+                target: Target::Nodes,
+                index: index.map_or(first + at, |i| i as u32),
+                old: index.map(|i| r.node_columns()[i].clone()),
+                new: Some(Column::new(name, None, Values::F32(values))),
+            }
+        };
+        let delta = GraphDelta::new(vec![op(PIN_X, 0, x), op(PIN_Y, 1, y)]);
+        let mut outcome = self.step(command, Vec::new(), delta)?;
+        outcome.text = said;
+        Ok(outcome)
+    }
+
+    /// `.pin ID [AT x y]…`.
+    fn pin(&mut self, command: &str, pins: &[Pin]) -> Result<Outcome> {
+        if self.groups.is_some() {
+            return plan_err(
+                "this drawing is grouped by GROUP BY, and its groups are placed clear of each \
+                 other: they cannot be pinned; draw the graph's nodes first: .graph NAME",
+            );
+        }
+        let (mut x, mut y) = self.pins_to_change()?;
+        let mut moved = false;
+        for (id, at) in pins {
+            let i = self.resolve(id)? as usize;
+            if self.result.node_is_removed(i) {
+                return plan_err(format!("node {id} is hidden; .show {id} first"));
+            }
+            let to = match *at {
+                Some(at) => at,
+                // Pinned already: it stays where it is pinned.
+                None if !x[i].is_nan() => (x[i], y[i]),
+                None => (f32::INFINITY, f32::INFINITY),
+            };
+            moved |= (x[i].to_bits(), y[i].to_bits()) != (to.0.to_bits(), to.1.to_bits());
+            (x[i], y[i]) = to;
+        }
+        let said = match pins {
+            [(id, Some((px, py)))] => format!("Pinned {id} at {px}, {py}"),
+            [(id, None)] => format!("Pinned {id} where it is"),
+            _ => format!("Pinned {} nodes", thousands(pins.len())),
+        };
+        if !moved {
+            let named = pins.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+            let verb = if pins.len() == 1 { "is" } else { "are" };
+            return Ok(Outcome::said(format!(
+                "Nothing changed: {} {verb} already pinned there",
+                named.join(", ")
+            )));
+        }
+        self.set_pins(command, x, y, said)
+    }
+
+    /// `.unpin ID…`; no ids is every pinned node.
+    fn unpin(&mut self, command: &str, ids: &[String]) -> Result<Outcome> {
+        let mut nodes = Vec::with_capacity(ids.len());
+        for id in ids {
+            nodes.push(self.resolve(id)? as usize);
+        }
+        let Some((x, y)) = self.pins() else {
+            return Ok(Outcome::said("Nothing changed: no node is pinned"));
+        };
+        let (mut x, mut y) = (x.to_vec(), y.to_vec());
+        if ids.is_empty() {
+            nodes = (0..x.len()).collect();
+        }
+        let mut n = 0;
+        for i in nodes {
+            if !x[i].is_nan() {
+                (x[i], y[i]) = (f32::NAN, f32::NAN);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return Ok(Outcome::said(if ids.is_empty() {
+                "Nothing changed: no node is pinned".to_string()
+            } else {
+                let verb = if ids.len() == 1 { "is" } else { "are" };
+                format!("Nothing changed: {} {verb} not pinned", ids.join(", "))
+            }));
+        }
+        let said = match ids {
+            [id] => format!("Unpinned {id}"),
+            _ if n == 1 => "Unpinned 1 node".to_string(),
+            _ => format!("Unpinned {} nodes", thousands(n)),
+        };
+        self.set_pins(command, x, y, said)
+    }
+
     fn undo(&mut self) -> Result<Outcome> {
         if self.done == 0 {
             return Ok(Outcome::said("Nothing to undo"));
         }
         let step = &self.steps[self.done - 1];
         let delta = step.inverse();
-        let text = format!(
-            "Undid {}: {}",
-            step.command,
-            changed(-step.nodes, -step.edges)
-        );
+        let text = if step.only_pins() {
+            format!("Undid {}", step.command)
+        } else {
+            format!(
+                "Undid {}: {}",
+                step.command,
+                changed(-step.nodes, -step.edges)
+            )
+        };
         self.result.apply(&delta).map_err(model)?;
         self.degrees.truncate(self.result.n_nodes());
         if let Some(edges) = &mut self.edges {
@@ -891,7 +1160,11 @@ impl Session {
             return Ok(Outcome::said("Nothing to redo"));
         };
         let delta = step.delta.clone();
-        let text = format!("Redid {}: {}", step.command, step.summary());
+        let text = if step.only_pins() {
+            format!("Redid {}", step.command)
+        } else {
+            format!("Redid {}: {}", step.command, step.summary())
+        };
         self.result.apply(&delta).map_err(model)?;
         self.degrees.truncate(self.result.n_nodes());
         if let Some(edges) = &mut self.edges {

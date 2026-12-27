@@ -17,16 +17,16 @@
 //! which are at most one per walk, so nothing a search could list is refused.
 
 use std::fmt;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, Int64Array, UInt32Array};
-use datafusion::arrow::compute::{cast, interleave, take};
+use datafusion::arrow::array::{Array, ArrayRef, Int64Array};
+use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{DFSchema, DFSchemaRef, ScalarValue};
+use datafusion::common::{DFSchema, DFSchemaRef};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
@@ -42,7 +42,8 @@ use ursa_core::algo::walks::{ending_at, starting_at, walks_by_length, Ended, Scr
 use ursa_core::{IdMap, Topology};
 
 use super::exec::{search_keys, searched_index, PathSearchExec};
-use super::path_search::{Goals, PathSearchNode, Search, END, LENGTH, START};
+use super::id_batches::{key_at, split};
+use super::path_search::{gather_keys, Goals, PathSearchNode, Search, END, LENGTH, START};
 use super::pattern::Direction;
 use super::triangles::StopOnDrop;
 
@@ -366,9 +367,7 @@ impl Counting<'_> {
                 None if min == 0 && !self.known_only => {
                     let reached = match &goals {
                         None => true,
-                        Some(g) => g
-                            .unknown
-                            .contains(&ScalarValue::try_from_array(self.starts.as_ref(), row)?),
+                        Some(g) => g.unknown.contains(&key_at(self.starts, row)?),
                     };
                     if reached {
                         out.push(Row {
@@ -631,8 +630,17 @@ impl Counting<'_> {
                 i64::MAX
             )));
         }
-        rows.chunks(BATCH_ROWS)
-            .map(|rows| {
+        let views = schema
+            .fields()
+            .iter()
+            .any(|f| f.data_type() == &DataType::Utf8View);
+        let every = self.ids.user_id_array();
+        let keys = |nodes: Vec<u32>| gather_keys(self.starts, Some(&every), &nodes, views);
+        let n = self.starts.len() as u32;
+        let mut out = Vec::with_capacity(rows.len().div_ceil(BATCH_ROWS));
+        for rows in rows.chunks(BATCH_ROWS) {
+            let mut build = |part: Range<usize>| {
+                let rows = &rows[part];
                 let columns = schema
                     .fields()
                     .iter()
@@ -640,9 +648,15 @@ impl Counting<'_> {
                         let column: ArrayRef = match field.name().as_str() {
                             START => {
                                 let at = rows.iter().map(|r| r.node.unwrap_or_else(|row| row));
-                                take(self.starts, &UInt32Array::from_iter_values(at), None)?
+                                keys(at.collect())?
                             }
-                            END => self.last_nodes(rows)?,
+                            // The last node; or a start that is no node of
+                            // the index, by its row.
+                            END => keys(
+                                rows.iter()
+                                    .map(|r| r.node.map_or_else(|row| row, |node| n + node))
+                                    .collect(),
+                            )?,
                             LENGTH => Arc::new(Int64Array::from_iter_values(
                                 rows.iter().map(|r| i64::from(r.length)),
                             )),
@@ -662,29 +676,10 @@ impl Counting<'_> {
                     columns,
                     &RecordBatchOptions::new().with_row_count(Some(rows.len())),
                 )?)
-            })
-            .collect()
-    }
-
-    /// The keys of the last nodes of `rows`.
-    fn last_nodes(&self, rows: &[Row]) -> Result<ArrayRef> {
-        let known: Vec<u32> = rows.iter().filter_map(|r| r.node.ok()).collect();
-        let ids = self.ids.gather_user(&known);
-        if known.len() == rows.len() {
-            return Ok(ids);
+            };
+            split(0..rows.len(), &mut build, &mut out)?;
         }
-        let mut next = 0;
-        let at: Vec<(usize, usize)> = rows
-            .iter()
-            .map(|r| match r.node {
-                Ok(_) => {
-                    next += 1;
-                    (0, next - 1)
-                }
-                Err(row) => (1, row as usize),
-            })
-            .collect();
-        Ok(interleave(&[ids.as_ref(), self.starts.as_ref()], &at)?)
+        Ok(out)
     }
 }
 

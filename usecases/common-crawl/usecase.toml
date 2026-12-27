@@ -10,20 +10,22 @@ story = "Which sites does the web hold up as important, does Ursa agree with the
 # (https://index.commoncrawl.org/graphinfo.json lists them).
 release = "cc-main-2026-oct-nov-dec"
 
-# No SHA-256 is given: data.commoncrawl.org could not be reached from the
-# session that wrote this, so nobody has hashed these files yet. fetch.py
-# prints and records each file's SHA-256; paste them here after the first
-# download and it checks them from then on. Until then prep.py's check of the
-# node and link counts (below) is what catches a short or wrong file.
+# Every name and size below was checked against data.commoncrawl.org on
+# 2026-12-24. Common Crawl publishes no checksums: the SHA-256s are of the files
+# as downloaded that day. The edges file is not downloaded for mid but read as a
+# stream (stream = true), so it has no SHA-256 here; its bytes and ETag say
+# which file was read. Of the host graph only the two listings were downloaded
+# (48 vertices files, 192 edges files); its ranks file was looked up.
 # {release} is filled in by fetch.py.
 [[sources]]
 name = "Domain graph: vertices (id, reversed domain name, number of hosts)"
 url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-vertices.txt.gz"
 licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
 snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
-sha256 = ""
+sha256 = "c87914776babc7d860d3198eeefd8ad86160682fd43fa81bfec081e9f73d98c9"
 file = "{release}-domain-vertices.txt.gz"
 size = "mid"
+bytes = 925370044
 
 [[sources]]
 name = "Domain graph: edges (from_id, to_id)"
@@ -33,15 +35,19 @@ snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
 sha256 = ""
 file = "{release}-domain-edges.txt.gz"
 size = "mid"
+stream = true
+bytes = 6633533347
+etag = "afe6917d7439be95a89bcffeaaa73c7a-791"
 
 [[sources]]
 name = "Domain graph: harmonic centrality and PageRank ranks"
 url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-ranks.txt.gz"
 licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
 snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
-sha256 = ""
+sha256 = "6f9010a63646be978e27c6aad888d389fead0a4a89ecc1ea1183fbed9d27e5e2"
 file = "{release}-domain-ranks.txt.gz"
 size = "mid"
+bytes = 2446727077
 
 # The host graph comes in many part files. Each *.paths.gz lists them, one
 # path under https://data.commoncrawl.org/ a line.
@@ -50,20 +56,22 @@ name = "Host graph: vertices (id, reversed host name), a listing of part files"
 url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/host/{release}-host-vertices.paths.gz"
 licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
 snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
-sha256 = ""
+sha256 = "a743997e81b62e3448a192bf333f1600b39b17891fd43fe16d9f14ff7d928130"
 file = "{release}-host-vertices.paths.gz"
 size = "full"
 listing = true
+bytes = 259
 
 [[sources]]
 name = "Host graph: edges (from_id, to_id), a listing of part files"
 url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/host/{release}-host-edges.paths.gz"
 licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
 snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
-sha256 = ""
+sha256 = "ea6c28110813ef69488bed1ff5a92fcc62bdac4d92f9812c6bf60f5d8c15ca53"
 file = "{release}-host-edges.paths.gz"
 size = "full"
 listing = true
+bytes = 660
 
 [[sources]]
 name = "Host graph: harmonic centrality and PageRank ranks"
@@ -73,6 +81,7 @@ snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
 sha256 = ""
 file = "{release}-host-ranks.txt.gz"
 size = "full"
+bytes = 4668236834
 
 # What Common Crawl says is in the release, from its own statistics repository:
 # https://github.com/commoncrawl/cc-webgraph-statistics (Apache 2.0), commit
@@ -97,10 +106,12 @@ what = "A generated graph of 3,227 made-up domains in Common Crawl's layout, wit
 data = "sample"
 machine = "any laptop, seconds; CI"
 
+# mid is a cut, not the whole domain graph: the runner knows only the names
+# sample, mid and full. The whole domain graph is prep.py --size mid --whole.
 [sizes.mid]
-what = "The domain graph of one release: 126,131,366 domains, 1,526,018,718 links; or, with prep.py --keep N, the N domains Common Crawl ranks highest"
+what = "top1m: the 1,000,000 domains with the best published harmonic centrality and the 93,294,164 links among them, 6.11% of the domain graph's links. A cut, not the whole graph"
 data = "<cache>/mid"
-machine = "--keep on a 32 GB laptop; all of it probably needs 64 GB or more (not measured)"
+machine = "a 16 GB laptop, minutes; run here with 4.5 GB of address space per process"
 
 [sizes.full]
 what = "The host graph of one release: 229,409,498 hosts, 2,057,532,769 links"

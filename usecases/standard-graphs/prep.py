@@ -354,6 +354,8 @@ def main() -> int:
             fixture.write_graphalytics(where, "fixture", nodes, edges, root=1)
         print(f"== {size}", flush=True)
         src = source_for(size, about, (a.cache / "raw" / size).resolve())
+        if wrong := about.get("edges_misstated"):
+            src.counts = [c for c in src.counts if (c[0], c[2]) != ("edges", wrong)]
         src.counts += [(k, "usecase.toml", about[k]) for k in ("nodes", "edges") if k in about]
         got = convert(a.ursa, size, src, out)
         print(

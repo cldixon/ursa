@@ -21,9 +21,15 @@
 //! | `networkx`   | the NetworkX call it matches, or NULL                    |
 //! | `parameters` | list of {name, type, default, choices, range, doc}, call order |
 //! | `directions` | the `direction =>` values it accepts; empty if none     |
-//! | `outputs`    | list of {name, type, nullable}: its columns besides `id` (a per-edge function's start with `src`, `dst`, `edge`) |
+//! | `outputs`    | list of {name, type, nullable, condition}: its columns besides `id` (a per-edge function's start with `src`, `dst`, `edge`) |
 //! | `same_as`    | for another system's name, the Ursa function it runs; else NULL |
 //! | `duckpgq`    | whether DuckPGQ has the function by this name, with these columns |
+//!
+//! `outputs` has every column a call can have, in a call's order. An output's
+//! `condition` is what a call must be given to have the column, in words
+//! (`with per_seed => true`, `with copies`), or NULL when every call has it
+//! (URSA-244). A column that every call has, but of a type that depends on the
+//! call, says so in its `type`.
 //!
 //! DuckPGQ's names for Ursa's functions (#298), `weakly_connected_component`
 //! and `local_clustering_coefficient`, are rows of their own, last: their own name, column and summary, the parameters
@@ -47,8 +53,9 @@
 use std::sync::Arc;
 
 /// The output type `ursa_functions()` gives `label_propagation`, whose column
-/// holds the labels it is given.
-const LABEL_PROPAGATION_TYPE: &str = "UInt32; the labels' type when labels is given";
+/// holds the labels it is given, or with `synchronous` node ids.
+const LABEL_PROPAGATION_TYPE: &str =
+    "UInt32; the labels' type when labels is given; Int64 or Utf8 when synchronous";
 
 /// The output type `ursa_functions()` gives `neighbors_agg`, whose column's
 /// type depends on `agg` and the values (`kernels::neighbors_agg_type`).
@@ -68,10 +75,10 @@ use datafusion::datasource::MemTable;
 use datafusion::error::Result;
 use ursa_core::catalog::{ColumnType, Family};
 
-use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
+use super::exclude::{EXCLUDE_EDGES, EXCLUSIONS};
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
 use super::generator::GENERATORS;
-use super::partition::PARTITION;
+use super::partition::CALL_PARAMS;
 use super::traversal::{OutputType, TraversalParam, TraversalParamType, TraversalSpec, TRAVERSALS};
 
 /// The `ursa_functions()` table function.
@@ -113,6 +120,7 @@ fn output_fields() -> Fields {
         Field::new("name", DataType::Utf8, false),
         Field::new("type", DataType::Utf8, false),
         Field::new("nullable", DataType::Boolean, false),
+        Field::new("condition", DataType::Utf8, true),
     ])
 }
 
@@ -147,6 +155,10 @@ fn family_name(family: Family) -> &'static str {
 
 /// The type of a vector column, whose length is the call's `dimensions`.
 const VECTOR_TYPE: &str = "FixedSizeList(dimensions x Float32)";
+
+/// The condition of a column that only a call given node values has
+/// ([`functions::needs_node_weights`]).
+const WITH_NODE_VALUES: &str = "with values or attribute";
 
 /// The summary of the `algorithms` row.
 const ALGORITHMS_SUMMARY: &str = "Several per-node functions over one index, one row per node: \
@@ -226,7 +238,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         }
         // Every catalog function can leave nodes or edges out (URSA-131),
         // and run once per value of an edge column (URSA-169).
-        for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
+        for p in CALL_PARAMS {
             append_param(params, p);
         }
         parameters.append(true);
@@ -258,6 +270,9 @@ pub fn functions_batch() -> Result<RecordBatch> {
             outs.field_builder::<BooleanBuilder>(2)
                 .expect("nullable")
                 .append_value(o.nullable || labelled);
+            outs.field_builder::<StringBuilder>(3)
+                .expect("condition")
+                .append_option(functions::needs_node_weights(&o).then_some(WITH_NODE_VALUES));
             outs.append(true);
         }
         outputs.append(true);
@@ -272,7 +287,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         networkx.append_option(spec.networkx);
         let params = parameters.values();
         // A traversal leaves nodes or edges out as a catalog function does.
-        for p in spec.params.iter().chain([&EXCLUDE, &EXCLUDE_EDGES]) {
+        for p in spec.params.iter().chain(EXCLUSIONS.iter().copied()) {
             append_param(params, p);
         }
         parameters.append(true);
@@ -290,7 +305,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
     duckpgq.append_value(false);
     summary.append_value(ALGORITHMS_SUMMARY);
     networkx.append_null();
-    for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
+    for p in CALL_PARAMS {
         append_param(parameters.values(), p);
     }
     parameters.append(true);
@@ -339,7 +354,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
 
 /// The output columns of a traversal or a generator.
 fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
-    for o in spec.outputs {
+    for (o, condition) in spec.listed_outputs() {
         let ty = match o.ty {
             OutputType::Id => "Int64 or Utf8".to_string(),
             OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
@@ -356,6 +371,9 @@ fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
         outs.field_builder::<BooleanBuilder>(2)
             .expect("nullable")
             .append_value(o.nullable);
+        outs.field_builder::<StringBuilder>(3)
+            .expect("condition")
+            .append_option(condition);
         outs.append(true);
     }
 }

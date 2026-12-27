@@ -1,8 +1,8 @@
 -- BI17: whose message on a tag seems to have travelled from their forum into another one they are not in?
-WITH thread AS (
-  SELECT * FROM GRAPH_TABLE (snb
-    MATCH ANY SHORTEST (m:message)-[e1:reply_of]->*(root:message WHERE root.is_post)
-    COLUMNS (m.id AS message_id, root.id AS root_id))
+WITH RECURSIVE thread AS (
+  SELECT id AS message_id, id AS root_id FROM message WHERE is_post
+  UNION ALL
+  SELECT c.src, t.root_id FROM thread t JOIN reply_of c ON c.dst = t.message_id
 ), about AS (
   SELECT message_id AS id, writer AS creator_id, written AS created, root.forum_id FROM GRAPH_TABLE (snb
     MATCH (m:message)-[e1:has_tag]->(t:tag)
@@ -21,7 +21,7 @@ WITH thread AS (
 SELECT m1.creator_id AS id, count(DISTINCT m2.id) AS messages
 FROM about m1
 JOIN discussed d ON d.forum_id = m1.forum_id
-JOIN about m2 ON m2.id = d.message_id AND m2.forum_id <> m1.forum_id AND m2.created > m1.created + INTERVAL '4 hours'
+JOIN about m2 ON m2.id = d.message_id AND m2.forum_id <> m1.forum_id AND epoch_ms(m2.created) - epoch_ms(m1.created) > (SELECT bi17_hours FROM params) * 3600000
 LEFT JOIN has_member x ON x.forum_id = m2.forum_id AND x.person_id = m1.creator_id
 WHERE x.person_id IS NULL
 GROUP BY m1.creator_id

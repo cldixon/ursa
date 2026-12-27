@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
 import { describe, EVENTS, joinSession, readScript, run } from "../scripts/agent";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9141);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -65,7 +66,7 @@ let link: string | undefined;
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+    link = fullConsole(printed);
   }
   reader.releaseLock();
 }
@@ -115,7 +116,7 @@ async function outcome(p: Promise<unknown>): Promise<{ kind: string; message: st
 const human = await joinSession(link!, { name: "You", kind: "human" });
 const you = human.session;
 const youHeard = listen(you);
-const CAPABILITIES = ["clients", "graphs", "selection", "record", "proposals", "pause"];
+const CAPABILITIES = ["clients", "graphs", "selection", "record", "proposals", "pause", "title", "read"];
 const caps: string[] = human.hello.capabilities;
 check(CAPABILITIES.every((c) => caps.includes(c)), "hello names paired mode's capabilities", caps.join(" "));
 check(human.me.kind === "human" && /^c\d+$/.test(human.me.id), "the human has an id from the server", JSON.stringify(human.me));

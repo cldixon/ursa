@@ -28,6 +28,8 @@ const COVERED: &[&str] = &[
     "SELECT * FROM connected_components({g}, mode => 'strong')",
     "SELECT * FROM triangle_count({g})",
     "SELECT * FROM clustering_coefficient({g})",
+    "SELECT * FROM clustering_coefficient({g}, mode => 'fagiolo')",
+    "SELECT * FROM clustering_coefficient({g}, mode => 'graphalytics')",
     "SELECT * FROM transitivity({g})",
     "SELECT * FROM core_number({g})",
     "SELECT * FROM articulation_points({g})",
@@ -65,11 +67,13 @@ const ALL_PAIRS: &[&str] = &[
 const NOT_COVERED: &[&str] = &[
     "SELECT * FROM pagerank({g})",
     "SELECT * FROM closeness({g})",
+    "SELECT * FROM closeness({g}, wf_improved => false, sample => 0.2, seed => 1)",
     "SELECT * FROM degree({g}, normalized => true)",
     "SELECT * FROM betweenness({g})",
     "SELECT * FROM betweenness({g}, normalized => true)",
     "SELECT * FROM louvain({g}, seed => 1)",
     "SELECT * FROM label_propagation({g}, seed => 1)",
+    "SELECT * FROM label_propagation({g}, synchronous => true, max_iter => 5)",
     "SELECT * FROM clustering_coefficient({g}, weight => w)",
     "SELECT * FROM avg_neighbor_degree({g}, weight => w, direction => 'both')",
     "SELECT * FROM diameter({g})",
@@ -204,6 +208,9 @@ async fn session(path: &Path, filter: &str) -> SessionContext {
     .await;
     put(&ctx, "g", "edges", None);
     put(&ctx, "sub", "kept", None);
+    // Every call computed: `tests/result_cache.rs` has the kept results of a
+    // masked graph, whose bytes `describe` would tell from its own index's.
+    run(&ctx, "SET ursa.result_cache = false").await;
     ctx
 }
 

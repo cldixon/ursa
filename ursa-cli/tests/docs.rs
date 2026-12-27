@@ -472,6 +472,9 @@ fn reference(rows: &[serde_json::Value]) -> String {
          `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row \
          per node, one row and a row per step; `influence_maximization` and `voterank` return \
          the nodes they choose, in order. \
+         `closeness_top_k` and `harmonic_top_k` return the first rows of `closeness` and \
+         `harmonic`, ranked. `brokerage_roles` returns a row per node: the ways it stands \
+         between two others, by group. \
          `algorithms` runs several per-node functions in one call. A generator takes no graph: \
          it returns the edges of a random one, to define a graph over.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
@@ -486,7 +489,7 @@ fn reference(rows: &[serde_json::Value]) -> String {
          one column, or one value. On a graph with integer ids, a string must be an integer, \
          such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with \
          string ids, an integer is taken as its string. A NULL, or an id not in the graph, \
-         matches no node.\n\n\
+         matches no node; a call that is given no node at all says so in a notice.\n\n\
          Every function of a graph also takes `exclude` and `exclude_edges`, to run on the graph with \
          some nodes or edges left out, without defining a second graph: \
          `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = \
@@ -625,8 +628,13 @@ fn function_section(row: &serde_json::Value) -> String {
             } else {
                 ""
             };
+            // A column that only some calls have says which.
+            let condition = match text(o, "condition") {
+                "" => String::new(),
+                with => format!(", only {with}"),
+            };
             columns.push(format!(
-                "{} ({}{nullable})",
+                "{} ({}{nullable}{condition})",
                 code(text(o, "name")),
                 text(o, "type")
             ));

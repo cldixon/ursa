@@ -2,7 +2,7 @@
 // the page, .data/ at /data/ and the use cases' samples at /usecases/ (with
 // HEAD and byte ranges, which the engine reads Parquet with) and the engine
 // from .engine/ at /engine/<hash>.wasm, with the Worker's security headers (src/headers.ts) on every response. And
-// the console, from dist-console/ at /console/, over the wasm engine.
+// the hosted Console, from dist/console/ at /console/.
 // Build first: `bun run engine`, `bun run upload:data -- --dry` (stages
 // .data/) and `bun run build`.
 //
@@ -90,11 +90,12 @@ async function route(req: Request): Promise<Response> {
     if (!hit) return new Response("not found", { status: 404 });
     return new Response(hit.f, { headers: { "content-type": "application/wasm", "content-encoding": "br" } });
   }
-  // The console (dist-console/console/), over the wasm engine here: `ursa
-  // serve` is its home, where it talks to a native session.
+  // The hosted Console (dist/console/), over the wasm engine; without it (a
+  // build with --no-engine), the plain one from dist-console/.
   if (path === "/console") return Response.redirect(`${new URL(req.url).origin}/console/`, 308);
   if (path.startsWith("/console/")) {
-    const hit = await within(CONSOLE_DIST, path.endsWith("/") ? `${path}index.html` : path);
+    const name = path.endsWith("/") ? `${path}index.html` : path;
+    const hit = (await within(dist, name)) ?? (await within(CONSOLE_DIST, name));
     if (hit) return new Response(hit.f, { headers: { "content-type": TYPES[extname(hit.full)] ?? "application/octet-stream" } });
   }
   const hit = await within(dist, path === "/" ? "index.html" : path);

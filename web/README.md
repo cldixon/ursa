@@ -66,8 +66,8 @@ static assets and an R2 bucket.
   - **The graph pane** (`graph-pane.js`) is the Graph view for any host:
     `createPane({container, engine, commands, status, focus?, inspector?})` adds the
     pane's markup to `container`, runs the graph commands (`pane.exec(line)`:
-    `.graph`, `.find`, `.expand`, `.collapse`, `.hide`, `.show`, `.undo`,
-    `.redo`) through the engine client, and owns the search box, the
+    `.graph`, `.find`, `.expand`, `.path`, `.collapse`, `.hide`, `.show`,
+    `.pin`, `.unpin`, `.undo`, `.redo`) through the engine client, and owns the search box, the
     not-shown counts, Esc and the theme. What the view asks to run (a
     double-click's `.expand 33`, the inspector's buttons, the search's
     `.find`) goes to the host's `commands(command, {via, current})` sink.
@@ -918,8 +918,34 @@ static assets and an R2 bucket.
   script and one stylesheet under `/assets/`): the shell's theme is its
   `<html data-theme="dark">`, and the console's is set before the first paint
   by `public/theme.js`.
-- `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
-  page at `/console/` (the shell stays at `/`). Plain modules, no framework:
+- `demo/`: the hosted Console, https://console.ursagraph.dev (live, but not
+  linked from the site, and `noindex`, until it is announced), which this Worker
+  serves too (`/` on that host, `/console/` on a preview or `bun run preview`).
+  It is `console/`'s page over the wasm engine, the same for every dataset, with
+  one row added (`demo.ts`): which dataset is open and a menu of examples on it.
+  `datasets.ts` has all that differs (`?dataset=`; to add one, add it there and
+  its files to `FILES` in `scripts/demo.ts`, under 5 MB, from the repository).
+  A scripted agent (`agent.ts`: one script for every dataset) answers one
+  question about the nodes selected, what is cut off without them, and says so;
+  `hub.ts` has it and the person share the tab's one session, as `ursa serve`
+  does for its clients. `scripts/demo.ts` builds it into `dist/console/`; `ursa
+  serve`'s own page has none of it. There is no Cancel (the engine is one
+  thread): reload the page for a fresh session.
+  `bun test tests/hub.test.ts tests/demo.test.ts`, and, with `bun run preview`
+  up, `bun run test:console-hosted http://localhost:8788/console/full/ [shots]`.
+- `console/core.*`: the Console's core, version 0.1 (`design/console.md` §6.1),
+  the page at `/console/` in both the hosted Console and `ursa serve`:
+  `core.html`, `core.js`, `core.css`, `core-layout.js` (what lies over the
+  result: opened, minimized and cleared), `core-history.js` (the session's
+  queries) and `encoding.js` (what a result's columns draw), over the full Console's session, editor, table and graph pane. It is
+  the same for any data. The menu of example data is a layer around it,
+  `demos.js` and `demos.css`, over `demo/datasets.ts` (built by
+  `scripts/examples.ts`). Test:
+  `bun run test:console-core -- 8987 ../target/debug/ursa [shots]` over `ursa
+  serve`, or `bun run test:console-core http://localhost:8788/console/ [shots]`
+  for the hosted page.
+- `console/`: the full Ursa Console (`design/console.md` §6), `ursa serve`'s
+  page at `/console/full/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
   splitters, folding, the drawers under 1024px, skip links and F6),
   `session.js` (one engine client on the shared session, reconnecting when
@@ -972,7 +998,7 @@ static assets and an R2 bucket.
   `vendor/arrow.mjs` and CodeMirror (MIT, pinned in `package.json`, from
   `scripts/codemirror.ts`) as `vendor/codemirror.mjs`, their licences
   beside them, into
-  `dist-console/console/`: never into `dist/`, which is deployed. `bun run
+  `dist-console/console/`; what is deployed is `dist/console/`, the hosted one. `bun run
   preview` serves it too, over the wasm engine (no Cancel there).
 - `scripts/`: building the engine, assembling `dist/`, and uploading to R2.
   `build.ts` first builds the page with Vite (`vite.config.ts`), which
@@ -1012,17 +1038,34 @@ bun install
 bun run engine          # build ursa-wasm into .engine/ (a few minutes: fat LTO)
 bun run upload:engine   # put engine/<hash>.wasm.br in the bucket
 bun run upload:data     # stage the sample datasets (CSV + Parquet) and upload them
-bun run deploy          # assemble dist/, package it (cf-wrangler build), deploy it (cf deploy --prebuilt)
+bun run build           # assemble dist/
+bun run release <dir> <version>   # put the latest release's dist/, built from its tag, in dist/release/
+bun run deploy          # package dist/ (cf-wrangler build) and deploy it (cf deploy --prebuilt)
 ```
+
+`bun run deploy` stops if `dist/release/` is not there, as shell.ursagraph.dev
+would have no page.
 
 Upload the engine before deploying the page that names it. The datasets only
 need uploading when they change.
 
-**From GitHub Actions.** `.github/workflows/shell-deploy.yml`: after the
-"Ursa Shell e2e" workflow passes on a push to main, the same commit is built,
-its engine uploaded, the Worker deployed with `cf`, and the e2e suite run
-against the live site. It can also be run by hand from the Actions tab, with an
-option to upload the datasets. `.github/workflows/shell-preview.yml`: each pull
+**Two sites, one Worker.** https://shell.ursagraph.dev is the latest release's
+shell, so what people try is what they can install. https://console.ursagraph.dev
+is the hosted Console, from main. The Worker picks by the host asked for: on
+shell.ursagraph.dev every static asset comes from `dist/release/`, the release's
+own `dist/`, and on any other host from `dist/`. So main's shell can still be
+opened, at https://ursa-shell.cl-dixon.workers.dev. The bucket is shared: each
+engine is under its own content hash, but the datasets are one set, so a
+dataset's file must keep working with the latest release's examples.
+
+**From GitHub Actions.** `.github/workflows/shell-deploy.yml` runs when a release
+is made (`release-cli.yml` starts it), after the "Ursa Shell e2e" workflow passes
+on a push to main, or by hand from the Actions tab, with an option to upload the
+datasets. It builds the latest release from its tag (once: the result is cached)
+and main at a commit whose e2e is green, uploads both engines, puts the
+release's page in `dist/release/` (`scripts/release.ts`), deploys the Worker with
+`cf`, and runs the release's e2e suite against the live shell and main's against
+the live Console. `.github/workflows/shell-preview.yml`: each pull
 request that changes the shell is uploaded as a preview version of the Worker
 (`cf workers versions create --preview-alias pr-<number>`), not deployed, at
 `https://pr-<number>-ursa-shell.cl-dixon.workers.dev`, updated on each push
@@ -1031,15 +1074,15 @@ and linked in a comment on the PR. Both build with
 (Workers Scripts: Edit, Workers R2 Storage: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 Pull requests from forks get no preview.
 
-**The version it names.** The banner and `.version` name the latest release
-(CHANGELOG.md's first dated heading, read by `vite.config.ts`), not the
-engine's own version, which on main is a development one (`0.16.0-dev`). So
-the live shell, though it deploys from main, says the version people can
-install.
+**The version it names.** The banner and `.version` name the engine's own
+version: a release (`0.17.0`) on shell.ursagraph.dev, a development one
+(`0.18.0-dev`) on a build of main.
 
 ## Local
 
-`bun run dev` (`cf-wrangler dev`) simulates the bucket under `.wrangler/state`; seed it with `--local`:
+`bun run dev` (`cf-wrangler dev`) serves main's build and simulates the bucket under
+`.wrangler/state`; seed it with `--local`. (With `--host shell.ursagraph.dev` in
+place of `localhost`, it answers as that site does, from `dist/release/`.)
 
 ```sh
 bun run engine && bun run upload:engine -- --local && bun run upload:data -- --local

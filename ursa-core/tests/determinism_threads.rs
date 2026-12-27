@@ -19,10 +19,11 @@
 
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_coefficient, connected_components_strong, connected_components_weak, harmonic,
-    harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain,
-    louvain_weighted, pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget,
+    betweenness, betweenness_weighted, closeness_directed, closeness_sampled,
+    closeness_weighted_directed, clustering_coefficient, connected_components_strong,
+    connected_components_weak, harmonic, harmonic_weighted, label_propagation, layout_fa2,
+    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
+    pagerank_weighted, pagerank_with_budget, personalized_pagerank, personalized_pagerank_serial,
     symmetric_view_weighted, triangle_count, Fa2Multilevel, Fa2Params, LayoutParams,
     MultilevelParams, PageRankParams,
 };
@@ -81,6 +82,33 @@ fn pagerank_is_thread_count_independent() {
             reference,
             "pagerank diverged at {threads} threads"
         );
+    }
+}
+
+/// Personalized PageRank gives the serial kernel's bits on any thread count
+/// (URSA-236), in every direction, weighted or not.
+#[test]
+fn personalized_pagerank_is_thread_count_independent() {
+    let t = seeded_graph(20_000, 150_000);
+    let weights: Vec<f64> = (0..t.n_edges())
+        .map(|e| (e * 7919 % 1000) as f64 / 7.0)
+        .collect();
+    let params = PageRankParams {
+        damping: 0.85,
+        max_iter: 100,
+        tol: 1e-9,
+    };
+    for direction in [Direction::Out, Direction::In, Direction::Both] {
+        for w in [None, Some(&weights[..])] {
+            let seeds = [3, 1999];
+            let want = personalized_pagerank_serial(&t, None, w, &seeds, None, params, direction);
+            for threads in [1, 2, 3, 4, 8] {
+                let got = on_pool(threads, || {
+                    personalized_pagerank(&t, None, w, &seeds, None, params, direction)
+                });
+                assert_eq!(got, want, "{direction:?} at {threads} threads");
+            }
+        }
     }
 }
 
@@ -303,6 +331,49 @@ fn closeness_and_harmonic_are_thread_count_independent() {
                         reference_harmonic,
                         "harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
                         mask.is_some()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sampled_closeness_is_thread_count_independent() {
+    // The threads share each pass of 64 searches, pushed or pulled a level at
+    // a time, and weighted searches run one per thread or, on the last graph,
+    // one at a time on every thread (URSA-106).
+    let all = [Direction::Out, Direction::In, Direction::Both];
+    for (n, m, share, dirs) in [
+        (400, 4000, 0.4, &all[..]),
+        (9_001, 7_000, 0.01, &all[..]),
+        (6_000, 40_000, 0.01, &all[..]),
+        (5_000, 1_060_000, 0.0007, &all[..1]),
+    ] {
+        let t = seeded_graph(n, m);
+        let w: Vec<f64> = (0..m).map(|e| (e % 11) as f64 * 0.7).collect();
+        let keep: Vec<bool> = (0..m).map(|e| e % 3 != 1).collect();
+        let mask = ursa_core::EdgeMask::from_bools(&keep);
+        for &dir in dirs {
+            for (mask, w) in [
+                (None, None),
+                (Some(&mask), None),
+                (None, Some(&w[..])),
+                (Some(&mask), Some(&w[..])),
+            ] {
+                let run = || {
+                    let c = closeness_sampled(&t, w, mask, dir, true, share, Some(9));
+                    (c.scores, c.longest)
+                };
+                let reference = on_pool(1, run);
+                for &threads in &THREADS {
+                    assert_eq!(
+                        on_pool(threads, run),
+                        reference,
+                        "sampled closeness (n={n}, {dir:?}, masked={}, weighted={}) diverged at \
+                         {threads} threads",
+                        mask.is_some(),
+                        w.is_some()
                     );
                 }
             }

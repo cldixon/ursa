@@ -174,7 +174,7 @@ async fn steps_are_in_proportion_to_the_weights() {
             "SELECT * FROM random_walk(roads, seeds => ['D'], steps => 3, weight => weight)"
         )
         .await,
-        ["0 0 D"]
+        ["0 0 D D"]
     );
     // Left out by exclude and exclude_edges: every row between the pair.
     assert_shares(
@@ -383,9 +383,10 @@ async fn defaults_are_the_walks_there_were() {
              walks_per_node => 2, random_seed => 7{args})"
         )
     };
-    // The literals of tests/traversals.rs, from before the options.
+    // The literals of tests/traversals.rs, from before the options, with the start that came after.
     let before = [
-        "0 0 0", "0 1 13", "0 2 33", "1 0 0", "1 1 1", "1 2 17", "2 0 1", "2 1 7", "3 0 1", "3 1 3",
+        "0 0 0 0", "0 1 13 0", "0 2 33 0", "1 0 0 0", "1 1 1 0", "1 2 17 0", "2 0 1 1", "2 1 7 1",
+        "3 0 1 1", "3 1 3 1",
     ];
     let given = walk(
         ", weight => NULL, direction => 'out', return_factor => 1, in_out_factor => 1.0, \

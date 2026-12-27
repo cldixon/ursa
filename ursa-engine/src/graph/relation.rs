@@ -72,6 +72,7 @@ use datafusion::logical_expr::simplify::SimplifyContext;
 use datafusion::logical_expr::TableSource;
 use datafusion::logical_expr::{
     EmptyRelation, Expr, ExprSchemable, Extension, Literal as _, LogicalPlan, LogicalPlanBuilder,
+    Volatility,
 };
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
 use datafusion::sql::sqlparser::ast::{
@@ -84,7 +85,7 @@ use futures::FutureExt;
 use ursa_core::algo::AggKind;
 use ursa_core::catalog::{Call, FunctionSpec, ParamType};
 
-use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES};
+use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES, EXCLUSIONS};
 use super::functions::{
     self, did_you_mean, is_per_node, nested_signature, plan, signature, DuckPgqName, Given,
     Literal, ALGORITHMS, VALUES_QUERY,
@@ -99,10 +100,10 @@ use super::partition::{self, Partition};
 use super::path_search::{EdgeFilter, PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
+use super::sides::{self, Sides, TwoTables};
 use super::times;
 use super::traversal::{
-    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, Window, LABELS_QUERY,
-    PAIRS_QUERY,
+    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
 };
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
@@ -326,7 +327,7 @@ impl RelationPlanner for GraphFunctions {
         if let Target::Generator(spec) = target {
             return planned(generator_scan(spec, args.args, context)?, target, alias);
         }
-        let (graph, rest) = self.graph_argument(target, args, context)?;
+        let (graph, two, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
         let (exclusions, rest) = Exclusions::take(target, rest, context)?;
         // `partition =>` (URSA-169), on every function but the traversals.
@@ -347,6 +348,15 @@ impl RelationPlanner for GraphFunctions {
         let (edges, vertices) = match &partition {
             Some(p) => (p.edges()?, None),
             None => (edges, self.vertex_keys(&graph, context)?),
+        };
+        // An edge table between two vertex tables: the nodes are the rows of
+        // both (URSA-243).
+        let (edges, vertices, two) = match two {
+            None => (edges, vertices, None),
+            Some(tables) => {
+                let (edges, keys, sides) = self.two_sides(&tables, edges, context)?;
+                (edges, Some(keys), Some((tables, sides)))
+            }
         };
         let partitioned = |plan: LogicalPlan| match &partition {
             Some(p) => p.plan(target.name(), plan),
@@ -433,7 +443,9 @@ impl RelationPlanner for GraphFunctions {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
-                let node = traversal_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
+                let two = two.as_ref();
+                let node =
+                    traversal_node(spec, &graph, edges, vertices, rest, context, &nodes, two)?;
                 let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
                     Some((nodes, edges, excluded)) => {
                         node.with_exclusions(nodes, edges, excluded)?
@@ -527,6 +539,15 @@ fn values_node(
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let (mut call, weight, assumed_direction) =
         resolve_call(spec, literals, context, &mut weights, "")?;
+    if let Call::LabelPropagation {
+        synchronous: true, ..
+    } = call
+    {
+        return Err(plan(format!(
+            "{f}(synchronous => true) starts every node from a label of its own, so it takes no \
+             '{query_param}'; leave one of the two out"
+        )));
+    }
     // Node weights, as articulation_points takes them: numbers only.
     let weighs = !spec.reads_attribute() && labels.is_none();
     // Strings, dates and times are compared, not added.
@@ -726,6 +747,7 @@ fn attribute_values(
 /// The node for a call to the traversal `spec` over the edge table `edges` of
 /// `graph`, with the arguments after the graph; `nodes` is the graph's node
 /// table, for an `attribute =>`.
+#[allow(clippy::too_many_arguments)]
 fn traversal_node(
     spec: &'static TraversalSpec,
     graph: &GraphDef,
@@ -734,6 +756,7 @@ fn traversal_node(
     args: Vec<FunctionArg>,
     context: &mut dyn RelationPlannerContext,
     node_table: &NodeTable,
+    two: Option<&(TwoTables, Sides)>,
 ) -> Result<GraphTraversalNode> {
     let f = spec.name;
     let mut attribute: Option<ast::Expr> = None;
@@ -758,7 +781,12 @@ fn traversal_node(
         };
         let name = context.normalize_ident(name);
         let Some(param) = spec.param(&name) else {
-            return Err(traversal::unknown_param(spec, &name, Some(given(&arg))));
+            return Err(traversal::unknown_param(
+                spec,
+                &name,
+                Some(given(&arg)),
+                EXCLUSIONS,
+            ));
         };
         if !seen.insert(name.clone()) {
             return Err(plan(format!("{f}() was given '{name}' more than once")));
@@ -818,9 +846,9 @@ fn traversal_node(
             _ => {}
         }
     }
-    let timing = match spec.takes_times() {
-        true => Some(edge_times(spec, times, &mut weights, context)?),
-        false => None,
+    let (constants, time_type) = match spec.takes_times() {
+        true => edge_times(spec, times, &mut weights, context)?,
+        false => (Vec::new(), DataType::Null),
     };
     let edges = edge_inputs(graph, edges, vertices, weights)?;
     let given_nodes: Vec<bool> = nodes.iter().map(Option::is_some).collect();
@@ -828,11 +856,20 @@ fn traversal_node(
     let mut traversal =
         traversal::resolve(spec, &literals)?.given(&given_nodes, !edges.weights.is_empty())?;
     // `find_cycle`'s optional source: given, or anywhere.
+    if let Some((tables, _)) = two {
+        let direction = literals.iter().any(|(name, _)| name == "direction");
+        tables.on_the_side_named(&mut traversal, direction)?;
+    }
     if let Traversal::FindCycle { from_source } = &mut traversal {
         *from_source = given_nodes[0];
     }
-    if let Some((window, wait)) = timing {
-        traversal = traversal.timed(window, wait);
+    // A constant of the statement is read here, any other when it runs.
+    let mut read_later = Vec::new();
+    for (name, argument, value) in constants {
+        match value {
+            Constant::Value(v) => traversal.set_constant(name, &argument, &v, &time_type)?,
+            Constant::Query(plan) => read_later.push((name, Arc::new(plan))),
+        }
     }
     // The node ids are checked against the graph's id type as they are
     // planned, so the id type comes first.
@@ -891,7 +928,9 @@ fn traversal_node(
         edges.destination,
         vertex_label(graph),
         graph.edges.name.clone(),
+        two.map(|(_, sides)| sides.clone()),
     )
+    .map(|node| node.with_constants(read_later))
 }
 
 /// The scan for a call to the generator `spec`: its arguments, all literals.
@@ -917,7 +956,12 @@ fn generator_scan(
         };
         let name = context.normalize_ident(name);
         let Some(param) = spec.param(&name) else {
-            return Err(traversal::unknown_param(spec, &name, Some(given(&arg))));
+            return Err(traversal::unknown_param(
+                spec,
+                &name,
+                Some(given(&arg)),
+                &[],
+            ));
         };
         if arguments.iter().any(|(n, _)| *n == name) {
             return Err(plan(format!("{f}() was given '{name}' more than once")));
@@ -1478,14 +1522,15 @@ fn no_such_function(name: &str, prefix: &str, candidates: Vec<&str>) -> DataFusi
 
 /// The edges' times and the constants they are compared with, of a call to
 /// `spec` given `args` (none NULL): the times' columns are added to
-/// `columns`, planned over the edge table and of one type, and the constants
-/// read as values of it.
+/// `columns`, planned over the edge table and of one type, which is given with
+/// the constants: each one's parameter, how messages name it, and what it is.
+#[allow(clippy::type_complexity)]
 fn edge_times(
     spec: &'static TraversalSpec,
     args: Vec<(&'static TraversalParam, ast::Expr)>,
     columns: &mut WeightSet,
     context: &mut dyn RelationPlannerContext,
-) -> Result<(Window, i64)> {
+) -> Result<(Vec<(&'static str, String, Constant)>, DataType)> {
     let f = spec.name;
     let (mut given, constants): (Vec<_>, Vec<_>) = args
         .into_iter()
@@ -1551,45 +1596,126 @@ fn edge_times(
         columns.exprs.push(expr);
         columns.written.push(written);
     }
-    let (mut window, mut wait) = (Window::default(), 0);
-    for (p, expr) in constants {
-        let argument = format!("{f}({} => {expr})", p.name);
-        let value = constant(&argument, expr, context)?;
-        match p.name {
-            "start" => window.start = times::bound(&argument, &value, &ty, times::End::First)?,
-            "end" => window.end = times::bound(&argument, &value, &ty, times::End::Last)?,
-            _ => wait = times::wait_ticks(&argument, &value, &ty)?,
-        }
-    }
-    Ok((window, wait))
+    let constants = constants
+        .into_iter()
+        .map(|(p, expr)| {
+            let argument = format!("{f}({} => {expr})", p.name);
+            let value = constant(p.name, &argument, expr, context)?;
+            if let (Constant::Query(plan), TraversalParamType::TimeBound) = (&value, p.ty) {
+                times::check_bound(&argument, plan.schema().field(0).data_type(), &ty)?;
+            }
+            Ok((p.name, argument, value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((constants, ty))
 }
 
-/// The value of `expr`, which must be a constant: no column, no subquery, and
-/// nothing that changes from run to run, such as `now()`, as the statement may
-/// be planned once and run later. `argument` is how messages name it.
+/// What a constant argument is.
+enum Constant {
+    /// A value the statement gives.
+    Value(ScalarValue),
+    /// A plan of one column and at most one row, no row being NULL: a query,
+    /// or an expression with one or with a column of a table before a
+    /// `LATERAL` call. Its value is read each time the statement runs.
+    Query(LogicalPlan),
+}
+
+/// The value of `expr`, the argument to `param`: one for the whole call, so no
+/// column of the edges. Nor does it call a function that changes from run to
+/// run, such as `now()`: the value of an expression without a query is found
+/// here, where a view over the call would keep it. `argument` is how messages
+/// name it.
 fn constant(
+    param: &str,
     argument: &str,
     expr: ast::Expr,
     context: &mut dyn RelationPlannerContext,
-) -> Result<ScalarValue> {
-    let not_constant = |why: String| plan(format!("{argument} must be a constant{why}"));
-    let because = |e: DataFusionError| {
-        not_constant(format!(": {}", crate::user_message(&e).replace('\n', " ")))
+) -> Result<Constant> {
+    let message = |e: DataFusionError| crate::user_message(&e).replace('\n', " ");
+    let select = match &expr {
+        _ if !has_subquery(&expr) => {
+            let empty = Arc::new(DFSchema::empty());
+            let simplifier = ExprSimplifier::new(
+                SimplifyContext::builder()
+                    .with_schema(Arc::clone(&empty))
+                    .build(),
+            );
+            let folded = context
+                .sql_to_expr(expr.clone(), &empty)
+                .and_then(|e| simplifier.coerce(e, &empty))
+                .and_then(|e| simplifier.simplify(e))
+                .map_err(|e| {
+                    plan(format!(
+                        "{argument} must be a constant: {}. For a value from the data, give a \
+                         query of one value: {param} => (SELECT ... FROM ...)",
+                        message(e).trim_end_matches('.')
+                    ))
+                })?;
+            match folded {
+                Expr::Literal(value, _) => return Ok(Constant::Value(value)),
+                e if e.contains_outer() && changing_function(&expr, context).is_none() => {
+                    select_of(expr)?
+                }
+                _ => return Err(plan(format!("{argument} must be a constant"))),
+            }
+        }
+        _ => {
+            if let Some(function) = changing_function(&expr, context) {
+                return Err(plan(format!(
+                    "{argument} must not call {function}(), whose value changes from run to run"
+                )));
+            }
+            match expr {
+                ast::Expr::Subquery(query) => query,
+                expr => select_of(expr)?,
+            }
+        }
     };
-    let empty = Arc::new(DFSchema::empty());
-    let simplifier = ExprSimplifier::new(
-        SimplifyContext::builder()
-            .with_schema(Arc::clone(&empty))
-            .build(),
-    );
-    let folded = context
-        .sql_to_expr(expr, &empty)
-        .and_then(|e| simplifier.coerce(e, &empty))
-        .and_then(|e| simplifier.simplify(e))
-        .map_err(because)?;
-    match folded {
-        Expr::Literal(value, _) => Ok(value),
-        _ => Err(not_constant(String::new())),
+    let query = context
+        .plan(TableFactor::Derived {
+            lateral: false,
+            subquery: select,
+            alias: None,
+            sample: None,
+        })
+        .map_err(|e| plan(format!("{argument}: {}", message(e))))?;
+    match query.schema().fields().len() {
+        1 => Ok(Constant::Query(query)),
+        columns => Err(plan(format!(
+            "{argument} must be a query of one value; it returns {columns} columns"
+        ))),
+    }
+}
+
+/// The query `SELECT expr`.
+fn select_of(expr: ast::Expr) -> Result<Box<ast::Query>> {
+    let mut query = Parser::new(&crate::UrsaDialect::default())
+        .try_with_sql("SELECT 1")
+        .and_then(|mut p| p.parse_query())?;
+    if let ast::SetExpr::Select(select) = query.body.as_mut() {
+        select.projection = vec![ast::SelectItem::UnnamedExpr(expr)];
+    }
+    Ok(query)
+}
+
+/// The first function called in `expr`, its queries included, that may give
+/// another value on another run: `now`, `random`.
+fn changing_function(expr: &ast::Expr, context: &dyn RelationPlannerContext) -> Option<String> {
+    let found = ast::visit_expressions(expr, |e| {
+        if let ast::Expr::Function(call) = e {
+            if let [ast::ObjectNamePart::Identifier(name)] = call.name.0.as_slice() {
+                let name = context.normalize_ident(name.clone());
+                let function = context.context_provider().get_function_meta(&name);
+                if function.is_some_and(|f| f.signature().volatility != Volatility::Immutable) {
+                    return ControlFlow::Break(name);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    match found {
+        ControlFlow::Break(name) => Some(name),
+        ControlFlow::Continue(()) => None,
     }
 }
 
@@ -1720,10 +1846,16 @@ fn resolve_call(
                 // An unknown name is the better message than its value's form.
                 let known = name == "dtype" || functions::sql_params(spec).any(|p| p.name == name);
                 if !known {
+                    // Inside `algorithms()` they are the outer call's.
+                    let also = match prefix {
+                        "" => partition::CALL_PARAMS,
+                        _ => &[],
+                    };
                     return Err(in_context(functions::unknown_param(
                         spec,
                         &name,
                         Some(given(&arg)),
+                        also,
                     )));
                 }
                 let takes_list = spec
@@ -1755,7 +1887,16 @@ fn resolve_call(
     }
     let assumed_direction = functions::assumes_out(spec, literals.iter().map(|(n, _)| n.as_str()));
     let call = functions::resolve(spec, &literals).map_err(in_context)?;
-    Ok((call, weight.flatten(), assumed_direction))
+    let weight = weight.flatten();
+    if let (Call::ClusteringCoefficient { mode }, Some(_)) = (call, weight) {
+        if mode != "undirected" {
+            return Err(plan(format!(
+                "{prefix}{}(mode => '{mode}') takes no weight; only mode => 'undirected' does",
+                spec.name
+            )));
+        }
+    }
+    Ok((call, weight, assumed_direction))
 }
 
 /// The outputs of `algorithms(g, ...)`: each argument a nested call to a
@@ -1798,7 +1939,21 @@ fn algorithms(
                     {
                         format!(" (write {}())", context.normalize_ident(i.clone()))
                     }
-                    _ => String::new(),
+                    // `excludes => [...]`: near a parameter of the call.
+                    _ => key
+                        .as_deref()
+                        .and_then(|k| {
+                            let near = |p: &&TraversalParam| {
+                                functions::suggest(
+                                    k,
+                                    Some(given(inner)),
+                                    &[(p.name, &|g| p.takes(g))],
+                                )
+                            };
+                            partition::CALL_PARAMS.iter().find_map(near)
+                        })
+                        .map(|name| format!("; did you mean '{name}'?"))
+                        .unwrap_or_default(),
                 };
                 return Err(plan(format!(
                     "{prefix}each argument after the graph is a call to a per-node graph \
@@ -2120,6 +2275,51 @@ impl GraphFunctions {
             })?
             .build()?;
         Ok(Some(plan))
+    }
+
+    /// What a function of two-mode graphs reads for an edge table between two
+    /// vertex tables (see [`super::sides`]): the edges `edges`, the keys of
+    /// both tables and the sides. Where one side's ids are integers and the
+    /// other's strings, the edges' ends are both read as strings.
+    fn two_sides(
+        &self,
+        tables: &TwoTables,
+        edges: LogicalPlan,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(LogicalPlan, LogicalPlan, Sides)> {
+        let def = &tables.def;
+        let ends = [&def.edges.source, &def.edges.destination];
+        let end_type = |name: &String| {
+            let table = &def.edges.table;
+            let field = edges.schema().field_with_qualified_name(table, name);
+            field.map(|f| f.data_type().clone()).map_err(|e| {
+                plan(format!(
+                    "graph '{}': the edge table '{table}' has no column '{name}': {}",
+                    def.name,
+                    crate::user_message(&e)
+                ))
+            })
+        };
+        let types = [end_type(ends[0])?, end_type(ends[1])?];
+        let source_of = |t: &TableReference| match self.registry.file_table(&def.name, t) {
+            Some(provider) => Ok(provider_as_source(provider)),
+            None => self.table_source(t, context),
+        };
+        let (sides, keys) = sides::sides(tables, types.each_ref(), &source_of)?;
+        if sides[0].id_type == sides[1].id_type {
+            return Ok((edges, keys, sides));
+        }
+        let to = sides::common_type(&sides);
+        let columns = edges.schema().iter().map(|(table, field)| {
+            let column = Expr::Column(Column::new(table.cloned(), field.name()));
+            match ends.contains(&field.name()) {
+                true => cast(column, to.clone()).alias_qualified(table.cloned(), field.name()),
+                false => column,
+            }
+        });
+        let columns: Vec<Expr> = columns.collect();
+        let edges = LogicalPlanBuilder::from(edges).project(columns)?.build()?;
+        Ok((edges, keys, sides))
     }
 
     /// `graph_table('<body>')`: SQL/PGQ's `GRAPH_TABLE ( body )` after Ursa's
@@ -2973,13 +3173,14 @@ impl GraphFunctions {
     /// The graph a call names first (the pair it runs on), and the arguments
     /// after it. As in DuckPGQ, `f(g, vertex_table, edge_table)` names the pair
     /// in a graph with several element tables; with one edge table, `f(g)`
-    /// implies it (#295).
+    /// implies it (#295). For a function of two-mode graphs whose edge table
+    /// goes between two vertex tables, those two as well (URSA-243).
     fn graph_argument(
         &self,
         target: Target,
         args: TableFunctionArgs,
         context: &dyn RelationPlannerContext,
-    ) -> Result<(Arc<GraphDef>, Vec<FunctionArg>)> {
+    ) -> Result<(Arc<GraphDef>, Option<TwoTables>, Vec<FunctionArg>)> {
         let name = target.name();
         let mut args = args.args.into_iter();
         let missing = || {
@@ -3044,9 +3245,9 @@ impl GraphFunctions {
                 )));
             }
         }
-        let pair = match labels.as_slice() {
-            [] => graph.pair(None, None)?,
-            [vertex, edge] => graph.pair(Some(vertex), Some(edge))?,
+        let (vertex, edge) = match labels.as_slice() {
+            [] => (None, None),
+            [vertex, edge] => (Some(vertex.as_str()), Some(edge.as_str())),
             _ => {
                 return Err(plan(format!(
                     "{name}() takes a graph, optionally followed by a vertex table and an edge \
@@ -3058,7 +3259,13 @@ impl GraphFunctions {
                 )))
             }
         };
-        Ok((Arc::new(pair), named_args(rest)))
+        if traversal::TWO_MODE.contains(&name) {
+            if let Some(tables) = graph.two_tables(vertex, edge)? {
+                return Ok((Arc::new(tables.def.clone()), Some(tables), named_args(rest)));
+            }
+        }
+        let pair = graph.pair(vertex, edge)?;
+        Ok((Arc::new(pair), None, named_args(rest)))
     }
 
     /// The graph called `name`.

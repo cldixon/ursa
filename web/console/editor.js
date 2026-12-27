@@ -53,6 +53,7 @@ import {
   historyKeymap,
   indentWithTab,
   autocompletion,
+  closeCompletion,
   completionKeymap,
   closeBrackets,
   closeBracketsKeymap,
@@ -67,6 +68,14 @@ import { session } from "./session.js";
 import { statements, statementAt } from "./statements.js";
 
 const mount = document.querySelector('[data-mount="editor"]');
+/**
+ * The core page (core.html, `data-editor="core"`): SQL alone, with one Run
+ * button of the page's own. No completion, no dot-commands, and the text is
+ * kept only where the page says so (`data-keep`), since an example starts
+ * with its own query.
+ */
+const CORE = mount.dataset.editor === "core";
+const KEEP = !CORE || mount.dataset.keep === "true";
 
 // ---------------------------------------------------------------- storage
 
@@ -83,6 +92,7 @@ SELECT * FROM 'karate_edges.parquet' LIMIT 10;
 `;
 
 function load() {
+  if (!KEEP) return null;
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) ?? "null");
     if (saved && typeof saved.text === "string" && saved.text !== OLD_WELCOME) return saved;
@@ -93,6 +103,7 @@ let saveTimer = null;
 function save(view) {
   clearTimeout(saveTimer);
   saveTimer = null;
+  if (!KEEP) return;
   const { state } = view;
   const main = state.selection.main;
   const spans = highlighted.text === state.doc.toString() ? highlighted.spans : null;
@@ -467,6 +478,8 @@ let busy = null;
  */
 async function runStatements(view, list) {
   if (!list.length) return true;
+  // What it offered to complete is not what is asked for now, and would cover what follows.
+  closeCompletion(view);
   if (busy) {
     say("A statement is already running: Cancel it in the status bar first.");
     return false;
@@ -529,7 +542,8 @@ function label(text) {
  */
 async function runOne(s) {
   const results = window.ursaConsole?.run;
-  if (s.params) {
+  if (CORE && s.command) throw { kind: "sql", message: "This is SQL only for now, and a line that starts with a dot is a command of the shell's. A query's columns say how to draw it: a node's id, a number for its size, a category for its colour." };
+  if (s.params && !CORE) {
     // With `-- @param` lines (params.js): the Results panel fills them in.
     const reply = await window.ursaConsole.results.runParams(s.text, { errorShownBy: "editor" });
     if (reply?.error) throw reply.error;
@@ -641,6 +655,10 @@ function emptyState() {
   const mod = isMac() ? "⌘" : "Ctrl+";
   const box = document.createElement("div");
   box.className = "editor-empty";
+  if (CORE) {
+    box.textContent = "Write SQL here";
+    return box;
+  }
   box.innerHTML = `
     <p class="editor-empty-what">Pick a file in Sources or a table in the Catalog, or type SQL here.</p>
     <p><kbd>${mod}Enter</kbd> runs the statement at the cursor; <kbd>Shift+${mod}Enter</kbd> runs them all. SQL/PGQ and dot-commands (<code>.tables</code>, <code>.graph</code>) run too.</p>`;
@@ -652,8 +670,7 @@ const state = EditorState.create({
   doc: startText?.text ?? "",
   selection: startText ? EditorSelection.single(Math.min(startText.anchor ?? 0, startText.text.length), Math.min(startText.head ?? 0, startText.text.length)) : EditorSelection.cursor(0),
   extensions: [
-    lineNumbers(),
-    highlightActiveLineGutter(),
+    ...(CORE ? [] : [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine()]),
     highlightSpecialChars(),
     history(),
     drawSelection(),
@@ -661,13 +678,12 @@ const state = EditorState.create({
     EditorState.allowMultipleSelections.of(true),
     rectangularSelection(),
     crosshairCursor(),
-    highlightActiveLine(),
     highlightSelectionMatches(),
     closeBrackets(),
     search({ top: false }),
     autocompletion({
-      override: [completeFromSession],
-      activateOnTyping: true,
+      override: CORE ? [] : [completeFromSession],
+      activateOnTyping: !CORE,
       activateOnTypingDelay: 60,
       icons: true,
       optionClass: (c) => `cm-sql-option-${c.type}`,
@@ -708,7 +724,9 @@ const state = EditorState.create({
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged || update.selectionSet) saveSoon(update.view);
-      if (update.docChanged) markEmpty(update.state);
+      if (!update.docChanged) return;
+      markEmpty(update.state);
+      mount.dispatchEvent(new CustomEvent("ursa:change"));
     }),
   ],
 });
@@ -728,7 +746,8 @@ keys.innerHTML = `
   <span id="editor-keys" class="visually-hidden"><kbd>${isMac() ? "⌘" : "Ctrl"}</kbd>+<kbd>Enter</kbd> runs the statement at the cursor or the selection; with <kbd>Shift</kbd>, all of them. <kbd>Esc</kbd> then <kbd>Tab</kbd> leaves the editor.</span>`;
 const host = document.createElement("div");
 host.className = "editor-host";
-mount.append(keys, host, live);
+mount.append(...(CORE ? [] : [keys]), host, live);
+if (CORE) mount.append(keys.querySelector("#editor-keys"));
 
 const view = new EditorView({ state, parent: host });
 /** The mount says when the editor is empty: its empty state shows then. */

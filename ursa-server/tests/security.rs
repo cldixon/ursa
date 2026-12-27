@@ -157,7 +157,7 @@ async fn the_console_is_at_console_and_its_link_is_printed() {
     );
     assert_eq!(get(port, "/console/?token=nope", &h).await.0, 403);
     // The page, marked for the socket; its address ends in a slash.
-    for path in ["/console/", "/console/index.html"] {
+    for path in ["/console/", "/console/index.html", "/console/full/"] {
         let (status, page) = get(port, path, &h).await;
         assert_eq!(status, 200, "{page}");
         assert!(page.contains("<title>console</title>"), "{page}");

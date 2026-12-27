@@ -1,7 +1,7 @@
 -- BI18 again, as a function call: common_neighbors between people with the same interest who do not know each other.
 WITH fans AS (
   SELECT id FROM GRAPH_TABLE (snb MATCH (b:person)-[:has_interest]->(t:tag) COLUMNS (b.id, t.name AS tag))
-  JOIN params ON tag = bi_interest
+  JOIN params ON tag = bi18_tag
 )
 SELECT s.id AS person1, s.other AS person2, s.shared AS mutual_friends
 FROM node_similarity(snb, person, knows, metric => 'common_neighbors', direction => 'out',

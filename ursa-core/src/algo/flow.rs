@@ -36,6 +36,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use super::bounded_flow::{bounded_flow, BOUNDED_FLOW_MAX_WORK};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Why there is no maximum flow.
@@ -52,15 +53,22 @@ pub enum FlowError {
     /// An edge joins a source to a target, so no set of other nodes separates
     /// them ([`super::min_node_cut`]). The first such row's ends.
     Adjacent { source: u32, target: u32 },
-    /// A hop limit the flow does not support yet (above
-    /// [`MAX_HOPS_SUPPORTED`]).
-    TooManyHops { max_hops: u32 },
+    /// A minimum cut for a hop limit above [`MAX_CUT_HOPS`].
+    NoCutWithin { max_hops: u32 },
+    /// The flow within a hop limit above [`MAX_CUT_HOPS`] took more than
+    /// [`super::BOUNDED_FLOW_MAX_WORK`]; what is known of it.
+    TooMuchWork {
+        max_hops: u32,
+        at_least: f64,
+        at_most: f64,
+    },
 }
 
-/// The largest hop limit [`max_flow_between`] takes: 1, nonstop, 2, one stop,
-/// and 3, two stops. Paths of four edges or more can use one edge at two
-/// different positions, which takes a linear program, not a maximum flow.
-pub const MAX_HOPS_SUPPORTED: u32 = 3;
+/// The largest hop limit with a minimum cut. Paths of four edges or more can
+/// use one edge at two different positions; the flow is then a linear program
+/// ([`super::bounded_flow`]) and the least set of edges that breaks every
+/// path can weigh more than it, and is NP-hard to find.
+pub const MAX_CUT_HOPS: u32 = 3;
 
 impl fmt::Display for FlowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -78,11 +86,33 @@ impl fmt::Display for FlowError {
                 "an edge joins source {source} and target {target}, so removing other nodes \
                  cannot separate them"
             ),
-            FlowError::TooManyHops { max_hops } => write!(
+            FlowError::NoCutWithin { max_hops } => write!(
                 f,
-                "max_steps => {max_hops} is not supported yet: 1 (direct edges), 2 (one \
-                 intermediate node) and 3 (two) are; NULL allows paths of any length"
+                "a cut within max_steps => {max_hops} is not supported: for 4 steps or more, the \
+                 fewest edges that break every path of that length are a different, NP-hard \
+                 problem, and can weigh more than the flow. max_steps => 1, 2 and 3 have a \
+                 minimum cut, and so has NULL (paths of any length); max_flow and \
+                 max_flow_edges take any max_steps"
             ),
+            FlowError::TooMuchWork {
+                max_hops,
+                at_least,
+                at_most,
+            } => {
+                write!(
+                    f,
+                    "the flow within max_steps => {max_hops} is too large a problem to solve \
+                     exactly here: it is at least {at_least}"
+                )?;
+                if at_most.is_finite() {
+                    write!(f, " and at most {at_most}")?;
+                }
+                write!(
+                    f,
+                    ". Leave part of the graph out with exclude or exclude_edges, or use \
+                     max_steps => 3 or NULL (paths of any length)"
+                )
+            }
         }
     }
 }
@@ -120,7 +150,7 @@ pub(super) struct Residual {
     /// Per pair `i`, the net flow sent along arc `2i` (minus that along
     /// `2i + 1`), when it is kept (`max_flow_edges` with `Both`, whose arcs
     /// both start with the capacity, possibly infinite); empty otherwise.
-    net: Vec<f64>,
+    pub(super) net: Vec<f64>,
 }
 
 impl Residual {
@@ -309,7 +339,11 @@ pub fn max_flow(
 /// the second copy, and each node's first copy has an unlimited edge to its
 /// second (a path of two edges). The minimum cut is that flow's, read as
 /// [`max_flow`] reads it (nearest the targets), and a node is on the source
-/// side when its first copy is. Above [`MAX_HOPS_SUPPORTED`], an error.
+/// side when its first copy is.
+///
+/// Above [`MAX_CUT_HOPS`] there is no such cut, and this is an error
+/// ([`max_flow_value_between`] has the flow), unless `max_hops` is at least
+/// the number of nodes less 1: no simple path is longer, so that is no limit.
 pub fn max_flow_between(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -319,9 +353,40 @@ pub fn max_flow_between(
     direction: Direction,
     max_hops: Option<u32>,
 ) -> Result<MaxFlow, FlowError> {
-    match max_hops {
+    match limit(topo, max_hops) {
         None => solve(topo, mask, capacity, sources, targets, direction, false).map(|s| s.cut),
+        Some(k) if k > MAX_CUT_HOPS => Err(FlowError::NoCutWithin { max_hops: k }),
         Some(k) => hop_limited(topo, mask, capacity, sources, targets, direction, k).map(|h| h.cut),
+    }
+}
+
+/// The value of [`max_flow_between`]'s flow, for any `max_hops`: above
+/// [`MAX_CUT_HOPS`], the fractional length-bounded maximum flow (see
+/// [`super::bounded_flow`]).
+pub fn max_flow_value_between(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+    max_hops: Option<u32>,
+) -> Result<f64, FlowError> {
+    match limit(topo, max_hops) {
+        Some(k) if k > MAX_CUT_HOPS => bounded_flow(
+            topo,
+            mask,
+            capacity,
+            sources,
+            targets,
+            direction,
+            k,
+            BOUNDED_FLOW_MAX_WORK,
+        )
+        .map(|f| f.value),
+        k => {
+            max_flow_between(topo, mask, capacity, sources, targets, direction, k).map(|f| f.value)
+        }
     }
 }
 
@@ -331,6 +396,11 @@ pub fn max_flow_between(
 /// what leaves the sources, less what enters them, is `value`. Within a hop
 /// limit, each path's edges carry its flow in edge order, filling one before
 /// the next.
+///
+/// Above [`MAX_CUT_HOPS`] the flows can be fractions where every capacity is
+/// whole. They are the totals of the paths', with nothing cancelled: a cycle
+/// among them, or a row that is used both ways with `Both` (listed once each
+/// way, the two within its capacity), can be what keeps each path short.
 pub fn max_flow_edges_between(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -340,12 +410,28 @@ pub fn max_flow_edges_between(
     direction: Direction,
     max_hops: Option<u32>,
 ) -> Result<EdgeFlows, FlowError> {
-    match max_hops {
+    match limit(topo, max_hops) {
         None => edge_flows(topo, mask, capacity, sources, targets, direction),
+        Some(k) if k > MAX_CUT_HOPS => bounded_flow(
+            topo,
+            mask,
+            capacity,
+            sources,
+            targets,
+            direction,
+            k,
+            BOUNDED_FLOW_MAX_WORK,
+        ),
         Some(k) => {
             hop_limited(topo, mask, capacity, sources, targets, direction, k).map(|h| h.flows)
         }
     }
+}
+
+/// The hop limit, if it is one: above [`MAX_CUT_HOPS`], a limit that no
+/// simple path of the graph goes past is none.
+fn limit(topo: &Topology, max_hops: Option<u32>) -> Option<u32> {
+    max_hops.filter(|&k| k <= MAX_CUT_HOPS || (k as usize) + 1 < topo.n_nodes())
 }
 
 /// A maximum flow edge by edge: the rows that carry some of it.
@@ -630,9 +716,7 @@ fn hop_limited(
     direction: Direction,
     max_hops: u32,
 ) -> Result<HopLimited, FlowError> {
-    if max_hops > MAX_HOPS_SUPPORTED {
-        return Err(FlowError::TooManyHops { max_hops });
-    }
+    debug_assert!(max_hops <= MAX_CUT_HOPS);
     if max_hops == 3 {
         return three_hops(topo, mask, capacity, sources, targets, direction);
     }
@@ -998,7 +1082,7 @@ fn three_hops(
 /// O(n m) at worst and about linear in practice; iterative, in node and row
 /// order, so the result is the same on every run. Conservation is kept:
 /// a cycle takes as much into each of its nodes as out of it.
-fn cancel_cycles(n: usize, tail: &[u32], head: &[u32], flow: &mut [f64]) {
+pub(super) fn cancel_cycles(n: usize, tail: &[u32], head: &[u32], flow: &mut [f64]) {
     const OPEN: u8 = 0;
     const ON_WALK: u8 = 1;
     const DONE: u8 = 2;
@@ -1759,7 +1843,8 @@ mod tests {
         // Two stops: 0 -> 1 -> 2 -> 3 too.
         let three = f(Some(3)).unwrap();
         assert_eq!(three.value, 8.0);
-        assert_eq!(f(Some(4)), Err(FlowError::TooManyHops { max_hops: 4 }));
+        // Five nodes: four edges is any length.
+        assert_eq!(f(Some(4)), f(None));
         assert_eq!(f(Some(0)).unwrap().value, 0.0);
         let edges =
             max_flow_edges_between(&t, None, Some(&cap), &[0], &[3], Direction::Out, Some(2))

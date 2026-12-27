@@ -29,6 +29,8 @@ use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
 use datafusion::physical_plan::ExecutionPlan;
 
+use super::id_batches::{self, GraphRows};
+
 /// The columns of a graph operator's result that it gives.
 #[derive(Debug, Clone)]
 pub(crate) struct Columns {
@@ -166,28 +168,39 @@ impl Columns {
         })
     }
 
+    /// Each of `rows` rows' number, if these columns have it.
+    fn numbers(&self, rows: usize) -> Result<Option<ArrayRef>> {
+        if !self.row_numbers {
+            return Ok(None);
+        }
+        let n = u32::try_from(rows)
+            .map_err(|_| DataFusionError::Internal("more rows than u32 numbers".into()))?;
+        Ok(Some(Arc::new(UInt32Array::from_iter_values(0..n))))
+    }
+
+    /// `rows` rows of the columns given, to be given out in as many batches
+    /// as their node ids take (URSA-45): `column(i)` is column `i` of the
+    /// whole result, asked for as [`Self::batch`] asks.
+    pub(crate) fn rows(
+        &self,
+        rows: usize,
+        column: impl FnMut(usize) -> Result<id_batches::Column>,
+    ) -> Result<GraphRows> {
+        let mut columns = self.indices().map(column).collect::<Result<Vec<_>>>()?;
+        columns.extend(self.numbers(rows)?.map(id_batches::Column::Array));
+        Ok(GraphRows::new(Arc::clone(&self.schema), rows, columns))
+    }
+
     /// A batch of `rows` rows of the columns given: `column(i)` builds
     /// column `i` of the whole result, and is asked for the given ones only,
     /// in order; then the row numbers, if given.
     pub(crate) fn batch(
         &self,
         rows: usize,
-        mut column: impl FnMut(usize) -> Result<ArrayRef>,
+        column: impl FnMut(usize) -> Result<ArrayRef>,
     ) -> Result<RecordBatch> {
-        let mut columns = match &self.kept {
-            None => (0..self.full.fields().len())
-                .map(&mut column)
-                .collect::<Result<Vec<_>>>()?,
-            Some(kept) => kept
-                .iter()
-                .map(|&i| column(i))
-                .collect::<Result<Vec<_>>>()?,
-        };
-        if self.row_numbers {
-            let n = u32::try_from(rows)
-                .map_err(|_| DataFusionError::Internal("more rows than u32 numbers".into()))?;
-            columns.push(Arc::new(UInt32Array::from_iter_values(0..n)));
-        }
+        let mut columns = self.indices().map(column).collect::<Result<Vec<_>>>()?;
+        columns.extend(self.numbers(rows)?);
         // A batch of no column still has its rows (`count(*)`).
         let options = RecordBatchOptions::new().with_row_count(Some(rows));
         Ok(RecordBatch::try_new_with_options(

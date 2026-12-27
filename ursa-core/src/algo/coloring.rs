@@ -85,19 +85,30 @@ fn by_degree(topo: &Topology, adj: &UndirectedCsr, descending: bool) -> Vec<u32>
 fn smallest_removed_first(topo: &Topology, adj: &UndirectedCsr) -> Vec<u32> {
     let n = topo.n_nodes();
     let mut degree: Vec<u32> = (0..n as u32).map(|v| adj.degree(v) as u32).collect();
+    const REMOVED: u32 = u32::MAX;
     let max = degree.iter().copied().max().unwrap_or(0) as usize;
     // `queue[d]`: the original ids of the nodes that have had degree `d`. A
     // node is in one heap per degree it has had, and only its entry in the
-    // last counts, as in [`dsatur`].
-    let mut at_degree: Vec<Vec<Reverse<u32>>> = vec![Vec::new(); max + 1];
-    for o in 0..n as u32 {
-        at_degree[degree[topo.node_of_original(o) as usize] as usize].push(Reverse(o));
-    }
-    let mut queue: Vec<BinaryHeap<_>> = at_degree.into_iter().map(BinaryHeap::from).collect();
-    const REMOVED: u32 = u32::MAX;
+    // last counts, as in [`dsatur`]. There is a queue only for the degrees up
+    // to a bound, as the least degree never passes the largest core number,
+    // and most degrees most nodes have are far above that: those are not
+    // queued. The bound goes up by a quarter when the nodes under it run out,
+    // which takes a look at every node.
+    let mut queue: Vec<BinaryHeap<Reverse<u32>>> = Vec::new();
     let mut removed = Vec::with_capacity(n);
     let mut least = 0usize;
     while removed.len() < n {
+        if least == queue.len() {
+            let to = (least + 1 + least / 4).min(max + 1);
+            let mut more = vec![Vec::new(); to - least];
+            for o in 0..n as u32 {
+                let d = degree[topo.node_of_original(o) as usize] as usize;
+                if (least..to).contains(&d) {
+                    more[d - least].push(Reverse(o));
+                }
+            }
+            queue.extend(more.into_iter().map(BinaryHeap::from));
+        }
         let Some(Reverse(o)) = queue[least].pop() else {
             least += 1;
             continue;
@@ -112,8 +123,10 @@ fn smallest_removed_first(topo: &Topology, adj: &UndirectedCsr) -> Vec<u32> {
             let d = &mut degree[u as usize];
             if *d != REMOVED {
                 *d -= 1;
-                queue[*d as usize].push(Reverse(topo.original_id(u)));
-                least = least.min(*d as usize);
+                if let Some(queue) = queue.get_mut(*d as usize) {
+                    queue.push(Reverse(topo.original_id(u)));
+                    least = least.min(*d as usize);
+                }
             }
         }
     }
@@ -215,11 +228,10 @@ fn dsatur(adj: &UndirectedCsr, order: &[u32]) -> Vec<u32> {
     // at most one entry per node and per edge end.
     let mut queue = vec![BinaryHeap::from_iter((0..n as u32).map(Reverse))];
     let mut top = 0usize;
-    loop {
+    // Counted, so as to stop without taking out the entries that do not count.
+    let mut left = n;
+    while left > 0 {
         let Some(Reverse(r)) = queue[top].pop() else {
-            if top == 0 {
-                return color;
-            }
             top -= 1;
             continue;
         };
@@ -229,6 +241,7 @@ fn dsatur(adj: &UndirectedCsr, order: &[u32]) -> Vec<u32> {
         }
         let c = seen.free(v);
         color[v as usize] = c;
+        left -= 1;
         for &u in adj.neighbors(v) {
             if color[u as usize] == NONE && seen.insert(u, c) {
                 let s = &mut saturation[u as usize];
@@ -242,6 +255,7 @@ fn dsatur(adj: &UndirectedCsr, order: &[u32]) -> Vec<u32> {
             }
         }
     }
+    color
 }
 
 /// A colour per node of `topo` over the edges `mask` keeps (`None`: every

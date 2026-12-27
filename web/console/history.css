@@ -254,6 +254,11 @@
 .hx-kicker { color: var(--hx-agent); font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .hx-who-when { display: inline-flex; gap: 5px; color: var(--muted); font-size: 11.5px; }
 .hx-claim { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--fg); overflow-wrap: anywhere; }
+/* A finding's key number: what its card is read for first. */
+.hx-key { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.hx-key-value { color: var(--hx-agent); font-size: 22px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.hx-key-label { color: var(--muted); font-size: 12px; }
+.hx-finding.state-kept .hx-key-value { color: var(--fg); }
 .hx-foot { color: var(--muted); font-size: 11.5px; }
 .hx-card.by-you .hx-kicker { color: var(--hx-you); }
 

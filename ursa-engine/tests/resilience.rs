@@ -343,7 +343,8 @@ async fn per_node_functions_compose_and_bridges_does_not() {
     );
     assert_eq!(
         error(&ctx, "SELECT * FROM bridges(air, direction => 'both')").await,
-        "bridges() takes no parameters besides the graph; got 'direction'"
+        "bridges() has no parameter 'direction'. Its parameters are: exclude, exclude_edges, \
+         partition"
     );
 }
 

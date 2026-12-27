@@ -4708,7 +4708,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "ursa-cli"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "clap",
@@ -4730,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-core"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "criterion",
@@ -4743,7 +4743,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-engine"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -4756,6 +4756,7 @@ dependencies = [
  "datafusion",
  "futures",
  "glob",
+ "libc",
  "object_store",
  "parking_lot",
  "percent-encoding",
@@ -4773,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-format"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "crc32fast",
@@ -4788,7 +4789,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-io"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "async-trait",
@@ -4803,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-server"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "axum",
@@ -4820,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-shell"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "clap",
@@ -4841,10 +4842,11 @@ dependencies = [
 
 [[package]]
 name = "ursa-sql"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "async-trait",
  "datafusion",
+ "futures",
  "regex",
  "tempfile",
  "tokio",
@@ -4855,7 +4857,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-viz"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
@@ -4874,7 +4876,7 @@ dependencies = [
 
 [[package]]
 name = "ursa-wasm"
-version = "0.17.1"
+version = "0.18.0-dev"
 dependencies = [
  "arrow",
  "chrono",

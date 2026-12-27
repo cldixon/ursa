@@ -242,10 +242,10 @@ Every action that changes what is drawn is a shell command. The pointer and the 
 | command | does | the SQL behind it |
 |---|---|---|
 | `.expand ID [in\|out\|both] [LIMIT n]` | adds a node's neighbours and the edges among everything shown | `hop(g, seeds => [ID], n => 1, direction => …)`, then `induced_edges(g, nodes => (SELECT id FROM explorer.nodes))` |
-| `.hide ID…`, `.hide selection`, `.hide others` | removes nodes from the view | none: a change to `explorer.nodes` |
+| `.hide ID…`, `.hide others [ID…]` | removes nodes from the view | none: a change to `explorer.nodes` |
 | `.path A B` | adds and highlights a shortest path | `GRAPH_TABLE (g MATCH p = ANY SHORTEST (a WHERE a.id = A)-[e]-*(b WHERE b.id = B) COLUMNS (vertices(p), edges(p)))` |
 | `.find TEXT` or `.find WHERE condition` | selects matching nodes and fits them in view | a query on `explorer.nodes` joined to the vertex table |
-| `.pin ID…`, `.unpin ID…` | fixes a node's position | none |
+| `.pin ID [AT x y]…`, `.unpin ID…`, `.unpin all` | fixes nodes where they are drawn, or at a place; lets them go | none |
 | `.select ID…` | sets the selection | none |
 | `.undo`, `.redo` | steps the history | none |
 | `.graph + QUERY` | merges a query's result into the open graph, by the rules | the query |
@@ -496,9 +496,10 @@ The canvas is one tab stop (`role="application"`), as today. Inside it:
 | `i` | focus the inspector |
 | `/` | search |
 | `f` | fit the selection |
-| `h` or Delete, `p` | hide, pin |
+| `h` or Delete, `H`, `p` | hide, hide the others, pin or unpin |
+| Menu or Shift+F10 | the menu of the selection |
 | `u` or Ctrl+Z, `U` or Ctrl+Shift+Z | undo, redo |
-| `?` | this list (`.help shortcuts` has it too) |
+| `?` | this list |
 
 A screen reader hears each change through the status line, which is already a live region: `Selected node 33: club Officer, degree 17, 5 neighbours not shown.` For a view of at most 200 nodes, the pane also has a list of the nodes (a listbox, hidden visually until focused) with the same commands, so a graph can be explored without the canvas. Above that the terminal is the accessible route: every action is a command, and `explorer.nodes` is a table.
 

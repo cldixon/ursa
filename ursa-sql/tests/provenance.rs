@@ -130,7 +130,7 @@ async fn traversals_say_what_their_columns_are() {
             ),
             (
                 "SELECT * FROM random_walk(karate, seeds => [0], steps => 2)",
-                "walk_id: walk karate\nstep: step karate\nid: node karate members",
+                "walk_id: walk karate\nstep: step karate\nid: node karate members\nstart:",
             ),
             // No rows, the same schema.
             (
@@ -184,7 +184,8 @@ async fn algorithms_say_what_their_columns_are() {
             ("SELECT * FROM density(karate)", "density:"),
             (
                 "SELECT * FROM describe(karate)",
-                "n_nodes:\nn_edges:\ndensity:\navg_degree:\nn_components:\nn_dropped_edges:",
+                "n_nodes:\nn_edges:\ndensity:\navg_degree:\nn_components:\nn_dropped_edges:\n\
+                 result_cache_bytes:",
             ),
         ],
     )

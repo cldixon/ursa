@@ -23,7 +23,8 @@ from make_fixture import lei
 
 HERE = Path(__file__).resolve().parent
 UK20 = "gb:ZZ000020"  # the UK company with no LEI
-P9 = "os:NK-FIXTURE-P9"  # the sanctioned person
+# the sanctioned person
+P9 = "person:" + hmac.new(b"fixture", b"os|NK-FIXTURE-P9", hashlib.sha256).hexdigest()[:16]
 P1 = "person:" + hmac.new(b"fixture", b"PSC-PERSON-0001|1900|1", hashlib.sha256).hexdigest()[:16]
 
 

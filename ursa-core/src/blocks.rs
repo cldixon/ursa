@@ -164,6 +164,10 @@ impl Blocks {
 
     /// `f(block)` for every block, in parallel, the results in block order.
     pub(crate) fn map<R: Send>(&self, f: impl Fn(Range<usize>) -> R + Sync + Send) -> Vec<R> {
+        if self.bounds.len() == 2 {
+            // Not worth waking a thread for.
+            return vec![f(0..self.bounds[1])];
+        }
         let ranges: Vec<Range<usize>> = self.ranges().collect();
         // One task per block: a block is already a thread's fair share.
         #[cfg(feature = "rayon")]
@@ -189,6 +193,9 @@ impl Blocks {
         f: impl Fn(Range<usize>, &mut [T]) -> R + Sync + Send,
     ) -> Vec<R> {
         assert_eq!(out.len(), *self.bounds.last().unwrap());
+        if self.bounds.len() == 2 {
+            return vec![f(0..self.bounds[1], out)];
+        }
         let mut pieces = Vec::with_capacity(self.bounds.len() - 1);
         let mut rest = out;
         for r in self.ranges() {

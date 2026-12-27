@@ -404,15 +404,17 @@ async fn partition_runs_once_per_value_as_a_graph_of_its_rows() {
     }
     // A statistic gives one row per value, in the values' order; the row
     // with no month is in no run.
+    // (Nothing kept of the calls above, whose bytes it would count.)
+    ctx.sql("SET ursa.result_cache = false").await.unwrap();
     assert_eq!(
         table(&ctx, "SELECT * FROM describe(monthly, partition => ym)").await,
         "\
-+--------+---------+---------+--------------------+------------+--------------+-----------------+
-| ym     | n_nodes | n_edges | density            | avg_degree | n_components | n_dropped_edges |
-+--------+---------+---------+--------------------+------------+--------------+-----------------+
-| 202601 | 4       | 4       | 0.3333333333333333 | 1.0        |              | 0               |
-| 202602 | 5       | 5       | 0.25               | 1.0        |              | 0               |
-+--------+---------+---------+--------------------+------------+--------------+-----------------+"
++--------+---------+---------+--------------------+------------+--------------+-----------------+--------------------+
+| ym     | n_nodes | n_edges | density            | avg_degree | n_components | n_dropped_edges | result_cache_bytes |
++--------+---------+---------+--------------------+------------+--------------+-----------------+--------------------+
+| 202601 | 4       | 4       | 0.3333333333333333 | 1.0        |              | 0               | 0                  |
+| 202602 | 5       | 5       | 0.25               | 1.0        |              | 0               | 0                  |
++--------+---------+---------+--------------------+------------+--------------+-----------------+--------------------+"
     );
 }
 

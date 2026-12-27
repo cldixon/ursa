@@ -117,7 +117,8 @@ export function mountPresence(mount) {
       r.row.dataset.state = p.state;
       const running = p.state === "running" && p.since;
       r.time.hidden = !running;
-      r.cancel.hidden = p.state !== "running";
+      // (The wasm engine can stop nothing.)
+      r.cancel.hidden = p.state !== "running" || !paired.session.canCancel;
       r.cancel.setAttribute("aria-label", `Cancel what ${p.name} runs: ${p.doing ?? "a step"}`);
       if (was?.state !== p.state) live.textContent = `${p.name}: ${words}`;
     }

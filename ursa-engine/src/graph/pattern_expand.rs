@@ -48,10 +48,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use datafusion::arrow::array::{Array, ArrayRef, AsArray, UInt32Array};
-use datafusion::arrow::compute::{cast, concat_batches, take};
-use datafusion::arrow::datatypes::{DataType, SchemaRef};
-use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use datafusion::arrow::array::{ArrayRef, AsArray, UInt32Array};
+use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::cast::as_boolean_array;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::error::{DataFusionError, Result};
@@ -68,9 +67,11 @@ use datafusion::physical_plan::{
 };
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use rustc_hash::FxHashMap;
+use ursa_core::id_map::IdColumn;
 use ursa_core::Topology;
 
 use super::exec::{search_keys, unweighted_index, Edges, PathSearchExec};
+use super::id_batches::{concat_fitting, Column, GraphRows, Ids};
 use super::index::GraphIndex;
 use super::path_search::{self, Search};
 use super::pattern::Direction;
@@ -508,9 +509,16 @@ impl Nodes {
             let ids = ids.values();
             self.list.sort_unstable_by_key(|&v| ids[v as usize]);
         } else {
-            let ids = ids.as_string::<i32>();
-            self.list
-                .sort_unstable_by(|&a, &b| ids.value(a as usize).cmp(ids.value(b as usize)));
+            // Which offsets the ids are under is asked once, not a comparison.
+            let list = &mut self.list;
+            match IdColumn::of(ids.as_ref()).expect("ids are integers or strings") {
+                IdColumn::Utf8(ids) => {
+                    list.sort_unstable_by(|&a, &b| ids.value(a as usize).cmp(ids.value(b as usize)))
+                }
+                IdColumn::Large(ids) => {
+                    list.sort_unstable_by(|&a, &b| ids.value(a as usize).cmp(ids.value(b as usize)))
+                }
+            }
         }
         for (i, &v) in self.list.iter().enumerate() {
             match &mut self.at {
@@ -746,32 +754,15 @@ impl Reached {
 impl NodeFilter {
     /// Whether each of `nodes` meets the condition.
     fn met(&self, nodes: &[u32], index: &GraphIndex) -> Result<Vec<bool>> {
-        let ids = ids(nodes, self.id.field(0).data_type(), index)?;
-        let batch = RecordBatch::try_new(Arc::clone(&self.id), vec![ids])?;
-        let met = self.predicate.evaluate(&batch)?.into_array(nodes.len())?;
-        Ok(as_boolean_array(&met)?
-            .iter()
-            .map(|m| m == Some(true))
-            .collect())
-    }
-}
-
-/// The ids of `nodes`, as a search gives them.
-fn ids(nodes: &[u32], data_type: &DataType, index: &GraphIndex) -> Result<ArrayRef> {
-    if data_type == &DataType::Utf8View {
-        if let Some(ids) = index.ids.gather_view(nodes) {
-            return Ok(Arc::new(ids));
+        let ids = Column::nodes(nodes.to_vec());
+        let rows = GraphRows::new(Arc::clone(&self.id), nodes.len(), vec![ids]);
+        let mut all = Vec::with_capacity(nodes.len());
+        for batch in rows.batches(Ids::of(index))? {
+            let met = self.predicate.evaluate(&batch)?;
+            let met = met.into_array(batch.num_rows())?;
+            all.extend(as_boolean_array(&met)?.iter().map(|m| m == Some(true)));
         }
-    }
-    as_type(index.ids.gather_user(nodes), data_type)
-}
-
-/// `array` as `data_type`: a string column may be given as another type of
-/// string.
-fn as_type(array: ArrayRef, data_type: &DataType) -> Result<ArrayRef> {
-    match array.data_type() == data_type {
-        true => Ok(array),
-        false => Ok(cast(&array, data_type)?),
+        Ok(all)
     }
 }
 
@@ -951,28 +942,25 @@ impl Prepared {
         }
     }
 
-    /// The batch of `rows`.
-    fn batch(&self, rows: Rows) -> Result<RecordBatch> {
-        let at: Vec<UInt32Array> = rows.rows.into_iter().map(UInt32Array::from).collect();
+    /// The batch of `rows`: several where their strings do not fit one
+    /// (URSA-45).
+    fn batches(&self, rows: Rows) -> Result<Vec<RecordBatch>> {
+        let numbers = |of: Vec<Vec<u32>>| -> Vec<UInt32Array> {
+            of.into_iter().map(UInt32Array::from).collect()
+        };
+        let (nodes, at) = (numbers(rows.nodes), numbers(rows.rows));
         let columns = self
             .output
             .iter()
-            .zip(self.schema.fields())
-            .map(|(output, field)| -> Result<ArrayRef> {
-                match *output {
-                    Output::Node(i) => ids(&rows.nodes[i], field.data_type(), &self.index),
-                    Output::Vertex { leaf, column } => {
-                        let taken = take(self.vertices[leaf].batch.column(column), &at[leaf], None);
-                        as_type(taken?, field.data_type())
-                    }
-                }
+            .map(|output| match *output {
+                Output::Node(i) => Column::Nodes(nodes[i].clone()),
+                Output::Vertex { leaf, column } => Column::Taken {
+                    values: Arc::clone(self.vertices[leaf].batch.column(column)),
+                    at: at[leaf].clone(),
+                },
             })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(RecordBatch::try_new_with_options(
-            Arc::clone(&self.schema),
-            columns,
-            &RecordBatchOptions::new().with_row_count(Some(rows.len)),
-        )?)
+            .collect();
+        GraphRows::new(Arc::clone(&self.schema), rows.len, columns).batches(Ids::of(&self.index))
     }
 }
 
@@ -1123,7 +1111,7 @@ impl Walk {
                 }
             }
             if out.len > 0 {
-                self.ready.push_back(p.batch(out)?);
+                self.ready.extend(p.batches(out)?);
             }
             if self.done {
                 break;
@@ -1401,6 +1389,9 @@ struct Share {
     walk: Option<Walk>,
     chunk: usize,
     left: usize,
+    /// Batches found with the last one given, which did not fit it
+    /// (URSA-45).
+    more: VecDeque<RecordBatch>,
 }
 
 impl Share {
@@ -1411,12 +1402,16 @@ impl Share {
             walk: None,
             chunk,
             left: fetch.unwrap_or(usize::MAX),
+            more: VecDeque::new(),
         }
     }
 
     /// The next rows, about a batch of them; `Pending`, having asked to be
     /// polled again, when it has looked for some time and found none.
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<RecordBatch>>> {
+        if let Some(batch) = self.more.pop_front() {
+            return Poll::Ready(Some(Ok(batch)));
+        }
         let (mut some, mut rows) = (Vec::new(), 0);
         for _ in 0..SHARE_RANGES {
             if rows >= BATCH_ROWS / 2 || self.left == 0 {
@@ -1455,9 +1450,13 @@ impl Share {
                 Poll::Pending
             }
             1 => Poll::Ready(some.pop().map(Ok)),
-            _ => Poll::Ready(Some(
-                concat_batches(&self.p.schema, &some).map_err(Into::into),
-            )),
+            _ => match concat_fitting(&self.p.schema, some) {
+                Ok(batches) => {
+                    self.more = batches.into();
+                    Poll::Ready(self.more.pop_front().map(Ok))
+                }
+                Err(e) => Poll::Ready(Some(Err(e))),
+            },
         }
     }
 }
@@ -1467,11 +1466,7 @@ fn merged(batches: Vec<RecordBatch>, schema: &SchemaRef) -> Result<Vec<RecordBat
     let mut out = Vec::new();
     let mut small: Vec<RecordBatch> = Vec::new();
     let mut close = |small: &mut Vec<RecordBatch>| -> Result<()> {
-        match small.len() {
-            0 | 1 => out.append(small),
-            _ => out.push(concat_batches(schema, small.iter())?),
-        }
-        small.clear();
+        out.extend(concat_fitting(schema, std::mem::take(small))?);
         Ok(())
     };
     let mut rows = 0;

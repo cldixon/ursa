@@ -67,8 +67,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, BooleanArray, Float64Array};
-use datafusion::arrow::buffer::BooleanBuffer;
+use datafusion::arrow::array::{Array, ArrayRef, BooleanArray, Float64Array};
+use datafusion::arrow::buffer::{BooleanBuffer, NullBuffer};
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
 use datafusion::arrow::compute::{filter, filter_record_batch};
@@ -105,11 +105,13 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
     PlanProperties, SendableRecordBatchStream, StatisticsArgs, StatisticsContext,
 };
-use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
+use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
 use ursa_core::catalog::Call;
+use ursa_core::topology::RowEndsReader;
 use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, Topology};
 
+use super::id_batches::{concat_wide, id_error};
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
 use super::index::{
     file_identities, fingerprint, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex,
@@ -126,14 +128,16 @@ use super::pattern_expand::PatternExpandExec;
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::shared_search::SharedSearch;
+use super::sides::{Sides, TwoSided};
 use super::subgraph::{self, Subgraph};
 use super::times;
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
-use crate::notices::{NoticeLevel, Notifier};
+use crate::freed_memory::FreedMemory;
+use crate::notices::{self, NoticeLevel, Notifier};
 use crate::options::IndexLayout;
-use crate::planner_fixes::{plan_union_schema, with_union_schemas};
+use crate::planner_fixes::plan_union_schema;
 
 /// The fingerprints of an index's edges and of its vertex keys.
 type HeldKey = (String, Option<String>);
@@ -434,6 +438,7 @@ fn plan_traversal(
         + usize::from(node.weighted.is_some())
         + usize::from(node.vertices.is_some())
         + node.nodes.len()
+        + node.constants.len()
         + usize::from(node.exclude.is_some())
         + usize::from(node.exclude_edges.is_some());
     if logical_inputs.len() != expected || physical_inputs.len() != expected {
@@ -468,6 +473,7 @@ fn plan_traversal(
     next += usize::from(vertices.is_some());
     let mut rest = physical_inputs[next..].iter().cloned();
     let nodes: Vec<_> = rest.by_ref().take(node.nodes.len()).collect();
+    let constants: Vec<_> = rest.by_ref().take(node.constants.len()).collect();
     let exclude = ExcludeInputs {
         nodes: node.exclude.as_ref().and_then(|_| rest.next()),
         edges: node.exclude_edges.as_ref().and_then(|_| rest.next()),
@@ -482,14 +488,18 @@ fn plan_traversal(
                 fingerprint: fingerprint(logical_inputs[0]),
                 vertices,
             },
+            sides: node.sides.clone(),
             traversal: node.traversal,
             from_query: node.from_query.clone(),
+            constants: node.constants.iter().map(|(name, _)| *name).collect(),
+            expressions: node.expressions.clone(),
             display: node.display_call(),
             columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         weighted,
         nodes,
+        constants,
         exclude,
     )))
 }
@@ -1003,7 +1013,9 @@ impl PathSearchExec {
 }
 
 /// The one column of keys `plan` gives (a search's `what`: its start or
-/// target nodes), cast to the graph's node id type.
+/// target nodes), cast to the graph's node id type; `LargeUtf8` for more
+/// strings than a `Utf8` column holds (every node of a graph with more than
+/// 2 GiB of ids, URSA-45).
 pub(super) async fn search_keys(
     plan: &Arc<dyn ExecutionPlan>,
     what: &str,
@@ -1022,12 +1034,7 @@ pub(super) async fn search_keys(
             ))
         })?);
     }
-    Ok(if columns.is_empty() {
-        new_empty_array(id_type)
-    } else {
-        let refs: Vec<&dyn Array> = columns.iter().map(|c| c.as_ref()).collect();
-        concat(&refs)?
-    })
+    concat_wide(&columns, id_type)
 }
 
 /// A query planner whose physical planner knows Ursa's graph nodes.
@@ -1041,10 +1048,12 @@ impl QueryPlanner for UrsaQueryPlanner {
         logical_plan: &LogicalPlan,
         session_state: &dyn Session,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let logical_plan = with_union_schemas(logical_plan.clone())?;
-        DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(GraphPlanner::default())])
-            .create_physical_plan(&logical_plan, session_state)
-            .await
+        crate::shared_cte::create_physical_plan(
+            logical_plan.clone(),
+            session_state,
+            Arc::new(GraphPlanner::default()),
+        )
+        .await
     }
 }
 
@@ -1434,9 +1443,14 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 graph: &shape.edges.graph,
                 excluded: &exclude.excluded,
                 notifier: &notifier,
+                two_sided: None,
             }
             .exclusion(&index, nodes, edges)?
             .or(view.map(kernels::Exclusion::Filtered));
+            let result_limit = crate::options::result_cache_limit(context.session_config());
+            if let Some(results) = index.results() {
+                results.session().obey(result_limit);
+            }
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let batch = crate::run_blocking(move || {
@@ -1464,7 +1478,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 // answer that is a bound (URSA-132).
                 let said = notifier.clone();
                 let run = || {
-                    kernels::batch(
+                    let rows = kernels::batch(
                         &index,
                         &shape.outputs,
                         weights,
@@ -1473,7 +1487,9 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         &shape.columns,
                         &said,
                         excluded.as_ref(),
-                    )
+                        result_limit,
+                    )?;
+                    rows.ready(&index)
                 };
                 // A kernel's own statistics (Louvain's levels) at
                 // `ursa.notices = 'all'`.
@@ -1487,7 +1503,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
-            Ok::<_, DataFusionError>(sliced(batch, batch_size))
+            Ok::<_, DataFusionError>(batch.stream(batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
@@ -1615,10 +1631,18 @@ impl Phases {
 #[derive(Debug, Clone)]
 struct TraversalShape {
     edges: Edges,
+    /// The two vertex tables the edges run between, if they are two (see
+    /// [`super::sides`]).
+    sides: Option<Sides>,
     traversal: Traversal,
     /// Whether each node-id input is a subquery (see
     /// [`GraphTraversalNode::from_query`]).
     from_query: Vec<bool>,
+    /// The parameter of each constant read when the call runs, and what the
+    /// weight, the times and the constants are, as written (see
+    /// [`GraphTraversalNode::constants`]).
+    constants: Vec<&'static str>,
+    expressions: Vec<(&'static str, String)>,
     /// The call as `EXPLAIN` shows it.
     display: String,
     /// The columns of the result it gives (see [`super::projection`]).
@@ -1634,6 +1658,8 @@ pub struct GraphTraversalExec {
     weighted: Option<WeightedInput>,
     /// One plan per node-id parameter, in the spec's order.
     nodes: Vec<Arc<dyn ExecutionPlan>>,
+    /// One plan per constant of `shape.constants`.
+    constants: Vec<Arc<dyn ExecutionPlan>>,
     exclude: ExcludeInputs,
     properties: Arc<PlanProperties>,
 }
@@ -1644,6 +1670,7 @@ impl GraphTraversalExec {
         input: Arc<dyn ExecutionPlan>,
         weighted: Option<WeightedInput>,
         nodes: Vec<Arc<dyn ExecutionPlan>>,
+        constants: Vec<Arc<dyn ExecutionPlan>>,
         exclude: ExcludeInputs,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
@@ -1657,6 +1684,7 @@ impl GraphTraversalExec {
             input,
             weighted,
             nodes,
+            constants,
             exclude,
             properties,
         }
@@ -1687,6 +1715,7 @@ impl ExecutionPlan for GraphTraversalExec {
         children.extend(self.weighted.as_ref().map(|w| &w.plan));
         children.extend(self.shape.edges.vertices.as_ref().map(|v| &v.plan));
         children.extend(self.nodes.iter());
+        children.extend(self.constants.iter());
         children.extend(self.exclude.plans());
         children
     }
@@ -1728,12 +1757,15 @@ impl ExecutionPlan for GraphTraversalExec {
             ..v
         });
         let nodes: Vec<_> = children.by_ref().take(self.nodes.len()).collect();
+        let constants: Vec<_> = children.by_ref().take(self.constants.len()).collect();
         let exclude = ExcludeInputs {
             nodes: self.exclude.nodes.as_ref().and_then(|_| children.next()),
             edges: self.exclude.edges.as_ref().and_then(|_| children.next()),
             excluded: self.exclude.excluded.clone(),
         };
-        Ok(Arc::new(Self::new(shape, input, weighted, nodes, exclude)))
+        Ok(Arc::new(Self::new(
+            shape, input, weighted, nodes, constants, exclude,
+        )))
     }
 
     /// Only the columns the projection above reads are built (URSA-76; see
@@ -1752,6 +1784,7 @@ impl ExecutionPlan for GraphTraversalExec {
                 Arc::clone(&self.input),
                 self.weighted.clone(),
                 self.nodes.clone(),
+                self.constants.clone(),
                 self.exclude.clone(),
             ))
         })
@@ -1767,10 +1800,11 @@ impl ExecutionPlan for GraphTraversalExec {
                 "GraphTraversalExec has one partition; asked for {partition}"
             )));
         }
-        let shape = self.shape.clone();
+        let mut shape = self.shape.clone();
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
+        let constant_plans = self.constants.clone();
         let exclude = self.exclude.clone();
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
@@ -1779,6 +1813,22 @@ impl ExecutionPlan for GraphTraversalExec {
             // (URSA-100).
             let notifier = Notifier::of(context.session_config());
             let mut phases = Phases::start(&notifier);
+            // Before the index: a constant that is no time ends the call.
+            if let Some(times) = &weighted {
+                let ty = times
+                    .plan
+                    .schema()
+                    .field(times.weights[0])
+                    .data_type()
+                    .clone();
+                for (name, plan) in shape.constants.iter().zip(&constant_plans) {
+                    let written = shape.expressions.iter().find(|(n, _)| n == name);
+                    let written = written.map_or("", |(_, e)| e.as_str());
+                    let argument = format!("{}({name} => {written})", shape.traversal.name());
+                    let value = one_value(&argument, plan, &context).await?;
+                    shape.traversal.set_constant(name, &argument, &value, &ty)?;
+                }
+            }
             let (index, weights) = match weighted {
                 None => (unweighted_index(&shape.edges, input, &context).await?, None),
                 Some(w) => {
@@ -1786,6 +1836,14 @@ impl ExecutionPlan for GraphTraversalExec {
                     (index, Some(weights))
                 }
             };
+            // An edge table between two vertex tables: the call runs on the
+            // graph of the two, and ids are looked up among the keys.
+            let keys = Arc::clone(&index);
+            let two = match &shape.sides {
+                Some(sides) => Some(two_sided(&keys, &shape.edges, sides, &context).await?),
+                None => None,
+            };
+            let index = two.as_ref().map_or(index, |two| two.index(&keys));
             phases.done("index");
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
@@ -1796,6 +1854,9 @@ impl ExecutionPlan for GraphTraversalExec {
                 let columns: Vec<usize> = (0..given).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
+                if param.columns() == 2 {
+                    say_no_rows(&shape, param, &batches, &notifier);
+                }
                 if param.ty == TraversalParamType::Labels {
                     let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
                     let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
@@ -1840,6 +1901,10 @@ impl ExecutionPlan for GraphTraversalExec {
                         graph: &shape.edges.graph,
                         excluded: &exclude.excluded,
                         notifier: &notifier,
+                        two_sided: two
+                            .as_deref()
+                            .zip(shape.sides.as_ref())
+                            .map(|(two, sides)| (keys.as_ref(), two, sides)),
                     }
                     .masked(&index, n, e)?;
                     phases.done("exclusions");
@@ -1847,7 +1912,7 @@ impl ExecutionPlan for GraphTraversalExec {
                 }
             };
             let call = format!("{} on {}", shape.traversal.name(), shape.edges.graph);
-            let (batch, phases) = crate::run_blocking(move || {
+            let (batch, caveats, phases) = crate::run_blocking(move || {
                 let edge_columns: Vec<&[f64]> = weights
                     .iter()
                     .flat_map(|w| w.iter().map(|c| c.as_slice()))
@@ -1863,25 +1928,70 @@ impl ExecutionPlan for GraphTraversalExec {
                     &|e| index.edge_row(e),
                     &shape.columns,
                     left_out.as_ref(),
+                    two.as_ref().map(|two| two.n_source),
                     &mut || phases.done("search"),
                 )?;
+                let (rows, caveats) = batch;
+                // More ids than one batch holds (URSA-45) are read as they
+                // are asked for, past this phase.
+                let batch = rows.ready(&index)?;
                 phases.done("result rows");
-                Ok::<_, DataFusionError>((batch, phases))
+                Ok::<_, DataFusionError>((batch, caveats, phases))
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
             phases.say(&notifier, &call);
             // A run that stopped at its max_iter (URSA-132).
-            let (batch, caveats) = batch;
             for caveat in caveats {
                 notifier.say(NoticeLevel::On, || caveat.to_string());
             }
-            Ok::<_, DataFusionError>(sliced(batch, batch_size))
+            Ok::<_, DataFusionError>(batch.stream(batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
             futures::stream::once(run).try_flatten(),
         )))
+    }
+}
+
+/// `index`, an index of the keys of two vertex tables, as the graph of the
+/// two (see [`super::sides`]): kept with the index, so the keys are read for
+/// it once.
+async fn two_sided(
+    index: &Arc<GraphIndex>,
+    edges: &Edges,
+    sides: &Sides,
+    context: &Arc<TaskContext>,
+) -> Result<Arc<TwoSided>> {
+    if let Some(two) = index.two_sided.get() {
+        return Ok(Arc::clone(two));
+    }
+    let vertices = edges.vertices.as_ref().ok_or_else(|| {
+        DataFusionError::Internal("two vertex tables without their keys".to_string())
+    })?;
+    let rows = drain(&vertices.plan, &[0, 1], context).await?;
+    let (keys, graph, sides) = (Arc::clone(index), edges.graph.clone(), sides.clone());
+    let two = crate::run_blocking(move || TwoSided::of(&keys, &graph, &sides, rows))
+        .await
+        .map_err(|e| DataFusionError::Execution(format!("reading two vertex tables: {e}")))??;
+    // Another call may have made it meanwhile: the same.
+    Ok(Arc::clone(index.two_sided.get_or_init(|| Arc::new(two))))
+}
+
+/// The one value `plan` gives; NULL for no row, as of a scalar subquery.
+/// `argument` is how messages name it.
+async fn one_value(
+    argument: &str,
+    plan: &Arc<dyn ExecutionPlan>,
+    context: &Arc<TaskContext>,
+) -> Result<ScalarValue> {
+    let batches = drain(plan, &[0], context).await?;
+    match batches.iter().map(|b| b[0].len()).sum() {
+        0 => Ok(ScalarValue::Null),
+        1 => ScalarValue::try_from_array(&batches[0][0], 0),
+        rows => Err(DataFusionError::Execution(format!(
+            "{argument} must be one value; its query returned {rows} rows"
+        ))),
     }
 }
 
@@ -1928,16 +2038,21 @@ fn node_ids(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let refs: Vec<&dyn Array> = arrays.iter().map(|a| a.as_ref()).collect();
-    let ids = match refs.as_slice() {
-        [] => new_empty_array(&id_type),
-        _ => concat(&refs)?,
-    };
+    let ids = concat_wide(&arrays, &id_type)?;
     if param.ty == TraversalParamType::Node && ids.len() > 1 {
         return Err(DataFusionError::Execution(format!(
             "{function}({name} =>) must be one node id; its query returned {} rows",
             ids.len()
         )));
+    }
+    // Two columns are read together, by their rows ([`say_no_rows`]).
+    if param.columns() == 1 && ids.null_count() == ids.len() {
+        if let Some((one, so)) = shape.traversal.without(param) {
+            notifier.say(NoticeLevel::On, || {
+                let why = notices::why_none(ids.len(), from_query);
+                notices::none_given(function, name, one, why, so)
+            });
+        }
     }
     let dense = index
         .ids
@@ -1952,7 +2067,16 @@ fn node_ids(
             }
         }
     }
-    if missing.is_empty() || !shape.traversal.spec().strict_ids {
+    if missing.is_empty() {
+        return Ok(dense);
+    }
+    // Any id will do, but not when none is a node.
+    if !shape.traversal.spec().strict_ids {
+        if dense.iter().all(Option::is_none) {
+            notifier.say(NoticeLevel::On, || {
+                none_is_a_node(function, name, graph, missing.len())
+            });
+        }
         return Ok(dense);
     }
     if from_query {
@@ -1964,6 +2088,44 @@ fn node_ids(
     Err(DataFusionError::Execution(not_nodes(
         function, name, graph, &missing,
     )))
+}
+
+/// Says that a query of two columns gave the call nothing: no row, or none
+/// without a NULL (`node_similarity`'s pairs, `community_stats`' communities).
+fn say_no_rows(
+    shape: &TraversalShape,
+    param: &TraversalParam,
+    batches: &[Vec<ArrayRef>],
+    notifier: &Notifier,
+) {
+    let Some((one, so)) = shape.traversal.without(param) else {
+        return;
+    };
+    let nulls = |c: &ArrayRef| c.logical_nulls();
+    let whole = |b: &Vec<ArrayRef>| {
+        let nulls = NullBuffer::union(nulls(&b[0]).as_ref(), nulls(&b[1]).as_ref());
+        b[0].len() - nulls.map_or(0, |n| n.null_count())
+    };
+    if batches.iter().any(|b| whole(b) > 0) {
+        return;
+    }
+    let why = match batches.iter().map(|b| b[0].len()).sum() {
+        0 => notices::why_none(0, true),
+        _ => "each row of its query has a NULL",
+    };
+    notifier.say(NoticeLevel::On, || {
+        notices::none_given(shape.traversal.name(), param.name, one, why, so)
+    });
+}
+
+/// The notice for a set of nodes that may name anything, whose `n` ids name
+/// no node.
+fn none_is_a_node(function: &str, name: &str, graph: &str, n: usize) -> String {
+    let ids = match n {
+        1 => "the id given is not a node".to_string(),
+        n => format!("none of the {n} ids given is a node"),
+    };
+    format!("{function}({name} =>): {ids} of graph '{graph}', so the set is empty")
 }
 
 /// The notice for `n` ids of a query that are not nodes.
@@ -2120,12 +2282,21 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                 } else if let Some(exec) = node.downcast_ref::<GraphTraversalExec>() {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
-                    keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
+                    // Two vertex tables' keys: one table, then the other.
+                    let two = exec.shape.sides.is_some();
+                    let vertices = exec.shape.edges.vertices.as_ref();
+                    keys.extend(vertices.map(|v| match two {
+                        true if one_after_another(&v.plan) => vec![],
+                        true => vec![1, 0],
+                        false => vec![0],
+                    }));
                     let params = exec.shape.traversal.spec().node_params().zip(&exec.nodes);
                     keys.extend(params.map(|(p, n)| {
                         let columns = n.schema().fields().len();
                         (0..p.columns_given(columns)).collect()
                     }));
+                    // One value each.
+                    keys.extend(exec.constants.iter().map(|_| vec![]));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<TriangleExec>() {
@@ -2185,6 +2356,16 @@ pub(super) fn without_round_robin(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dy
         Ok(Transformed::no(node))
     })
     .map(|t| t.data)
+}
+
+/// Whether `plan` is a union that gives the rows of each of its inputs in
+/// turn, each in an order of its own that [`preserves_order`]: a union's
+/// partitions are its first input's, then its second's.
+fn one_after_another(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    without_round_robin(Arc::clone(plan)).is_ok_and(|plan| {
+        plan.downcast_ref::<UnionExec>()
+            .is_some_and(|union| union.children().into_iter().all(preserves_order))
+    })
 }
 
 /// The sort key of an edge input: its source, then its destination.
@@ -2592,6 +2773,7 @@ async fn read_aligned(
         ),
     };
     let mut batches = InOrder::new(&plan, context);
+    let mut freed = FreedMemory::default();
     while let Some(batch) = batches.next().await {
         let mut batch = batch?;
         let mut src = cast(batch.column(weighted.source), id_type)?;
@@ -2616,7 +2798,11 @@ async fn read_aligned(
             return Ok(false);
         }
         weights.push(&batch);
+        let read = batch.num_rows();
+        drop((batch, src, dst));
+        freed.read(read);
     }
+    freed.done();
     Ok(rows.complete())
 }
 
@@ -2869,6 +3055,12 @@ fn relabelled(
     let order = match build.relabel && source.len() >= RELABEL_MIN_EDGES {
         true => NodeOrder::InDegree,
         false => NodeOrder::AsGiven,
+    };
+    // The nodes are renumbered below, which leaves the table the ids were
+    // interned through behind: let it go before the build's peak.
+    let ids = match order {
+        NodeOrder::InDegree => ids.without_table(),
+        NodeOrder::AsGiven => ids,
     };
     // The phases after the last row, said at `ursa.notices = 'all'`
     // (URSA-39). The spill of edge rows happens inside the topology's build.
@@ -3298,6 +3490,7 @@ fn intern_edges(
     // was interning (the rest is waiting for the scan to bring rows).
     let phases = phase_clock(notifier);
     let mut interning = Duration::ZERO;
+    let mut freed = FreedMemory::default();
     while let Some(chunk) = rx.blocking_recv() {
         if !side.take_nodes(false).map_err(error)? {
             return Ok(None);
@@ -3307,6 +3500,9 @@ fn intern_edges(
                 let pushed = phase_clock(notifier);
                 side.push(src.as_ref(), dst.as_ref()).map_err(error)?;
                 interning += pushed.map_or(Duration::ZERO, |p| p.elapsed());
+                let rows = src.len();
+                drop((src, dst));
+                freed.read(rows);
             }
             Chunk::End(reader) => {
                 if !side.take_nodes(true).map_err(error)? {
@@ -3328,6 +3524,7 @@ fn intern_edges(
                     });
                 }
                 let interner = side.interner.take().expect("the node set is taken in");
+                freed.done();
                 return Ok(Some(finish_index(interner, id_type, notifier, build)));
             }
             Chunk::Nodes(_) | Chunk::NodesDone => {
@@ -3516,21 +3713,18 @@ async fn build_streamed_with(
 /// built from, in order.
 struct RowCheck<'a> {
     index: &'a GraphIndex,
-    /// Each row's endpoints as dense ids, from the CSR and its row
-    /// permutation.
-    source: Vec<u32>,
-    destination: Vec<u32>,
+    /// Each row's endpoints as dense ids, read a chunk at a time where the
+    /// build kept them, or else from the CSR and its row permutation.
+    ends: RowEndsReader,
     /// Rows checked so far.
     start: usize,
 }
 
 impl<'a> RowCheck<'a> {
     fn new(index: &'a GraphIndex) -> Self {
-        let (source, destination) = index.topology.out().row_ends();
         Self {
             index,
-            source,
-            destination,
+            ends: index.topology.out().row_ends_reader(),
             start: 0,
         }
     }
@@ -3539,22 +3733,33 @@ impl<'a> RowCheck<'a> {
     /// compared on their own, so no column of every row's ids is made.
     fn check(&mut self, src: &ArrayRef, dst: &ArrayRef) -> Result<bool> {
         let rows = self.start..self.start + src.len();
-        if rows.end > self.source.len() {
+        if rows.end > self.ends.len() {
             return Ok(false);
         }
         self.start = rows.end;
+        let (source, destination) = self.ends.read(rows);
+        Ok(self.same(&source, src)? && self.same(&destination, dst)?)
+    }
+
+    /// Whether `column` is the ids of `nodes`: in halves where they do not
+    /// fit one column of strings (URSA-45).
+    fn same(&self, nodes: &[u32], column: &ArrayRef) -> Result<bool> {
         let ids = &self.index.ids;
-        let user_type = ids.user_type();
-        Ok(
-            ids.gather_user(&self.source[rows.clone()]).as_ref() == cast(src, &user_type)?.as_ref()
-                && ids.gather_user(&self.destination[rows]).as_ref()
-                    == cast(dst, &user_type)?.as_ref(),
-        )
+        match ids.try_gather_user(nodes) {
+            Ok(ids_of) => Ok(ids_of.as_ref() == cast(column, &ids.user_type())?.as_ref()),
+            Err(IdError::IdBytesOverflow) if nodes.len() > 1 => {
+                let half = nodes.len() / 2;
+                let rest = column.slice(half, nodes.len() - half);
+                Ok(self.same(&nodes[..half], &column.slice(0, half))?
+                    && self.same(&nodes[half..], &rest)?)
+            }
+            Err(e) => Err(id_error(e)),
+        }
     }
 
     /// Whether every row of the index has been checked.
     fn complete(&self) -> bool {
-        self.start == self.source.len()
+        self.start == self.ends.len()
     }
 }
 

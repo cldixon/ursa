@@ -192,20 +192,32 @@ pub const EXPLORE_COMMANDS: &[(&str, &str, &str)] = &[
         "history",
         "List the steps of the exploration: each command and what it changed",
     ),
-    (".hide", "ID…", "Hide nodes of the graph drawn"),
+    (
+        ".hide",
+        "ID…|others ID…",
+        "Hide nodes of the graph drawn, or, with others, every node but these (with nodes \
+         selected in the graph view, .hide others keeps those)",
+    ),
     (
         ".path",
         "FROM TO ?in|out|both?",
         "Add one shortest path between two nodes of the graph drawn, and highlight it: its \
          nodes that are not shown and the edges among every node are added, as .expand adds them",
     ),
+    (
+        ".pin",
+        "ID ?AT x y?…",
+        "Fix nodes of the graph drawn where they are, or at a place: they stay there while \
+         others are added around them. Dragging a node pins it where it is dropped",
+    ),
     (".redo", "", "Redo the step .undo took back"),
     (".show", "ID…|all", "Show hidden nodes again"),
     (
         ".undo",
         "",
-        "Undo the last .expand, .hide or .show, with no query",
+        "Undo the last step (.expand, .path, .hide, .show, .pin and the others), with no query",
     ),
+    (".unpin", "ID…|all", "Let pinned nodes go"),
 ];
 
 /// What `.expand` and the others say with no graph drawn.
@@ -1451,7 +1463,7 @@ impl<O: Write, E: Write> Shell<O, E> {
         }
         let outputs = self
             .rows(&format!(
-                "SELECT o['name'], o['type'] \
+                "SELECT o['name'], o['type'] || coalesce(', ' || o['condition'], '') \
                  FROM (SELECT unnest(outputs) AS o FROM ursa_functions() WHERE name = {literal})"
             ))
             .await?;
@@ -2630,6 +2642,12 @@ mod tests {
         assert!(damping.ends_with("Must be between 0 and 1."), "{damping}");
         assert!(
             out.ends_with("\nOutput columns:\n  pagerank  Float64\n"),
+            "{out}"
+        );
+        // A column only some calls have says which.
+        let (out, _) = feed(&mut shell, &[".functions personalized_pagerank"]).await;
+        assert!(
+            out.contains("  seed                   Int64 or Utf8, with per_seed => true\n"),
             "{out}"
         );
         // A required parameter says so.

@@ -1,0 +1,6 @@
+role,open_chains,share,people,most_by_one,who
+coordinator: all three in one department,4417,0.4064,119,120,20
+representative: speaks for their department,2209,0.2033,109,123,114
+gatekeeper: lets others into their department,2148,0.1976,102,123,114
+"liaison: between two departments, in neither",1865,0.1716,83,492,114
+consultant: an outsider between two of one department,229,0.0211,39,64,115

@@ -473,7 +473,7 @@ async fn planning_errors() {
              topological_sort, find_cycle, longest_path, node_similarity, \
              k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
              max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
-             betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, algorithms",
+             betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, closeness_top_k, harmonic_top_k, brokerage_roles, algorithms",
         ),
         (
             "SELECT * FROM dijkstra(karate)",
@@ -488,7 +488,24 @@ async fn planning_errors() {
         (
             "SELECT * FROM pagerank(karate, dampng => 0.9)",
             "pagerank() has no parameter 'dampng'; did you mean 'damping'? Its parameters are: \
-             damping, max_iter, tol, weight, direction",
+             damping, max_iter, tol, weight, direction, exclude, exclude_edges, partition",
+        ),
+        // The parameters every call takes, besides the function's own.
+        (
+            "SELECT * FROM connected_components(karate, excludes => [0])",
+            "connected_components() has no parameter 'excludes'; did you mean 'exclude'? Its \
+             parameters are: mode, exclude, exclude_edges, partition",
+        ),
+        (
+            "SELECT * FROM hop(karate, seeds => [0], excluded => [1])",
+            "hop() has no parameter 'excluded'; did you mean 'exclude'? Its parameters are: \
+             seeds, steps, direction, per_seed, exclude, exclude_edges",
+        ),
+        (
+            "SELECT * FROM algorithms(karate, degree(), excludes => [0])",
+            "algorithms(): each argument after the graph is a call to a per-node graph \
+             function, as degree() or name => louvain(seed => 1); got excludes => [0]; \
+             did you mean 'exclude'?",
         ),
         (
             "SELECT * FROM pagerank(karate, damping => 0.9, damping => 0.8)",
@@ -527,6 +544,14 @@ async fn planning_errors() {
         (
             "SELECT * FROM betweenness(karate, sample => -1)",
             "betweenness(sample =>) must be above 0 and at most 1; got -1",
+        ),
+        (
+            "SELECT * FROM closeness(karate, sample => 0)",
+            "closeness(sample =>) must be above 0 and at most 1; got 0",
+        ),
+        (
+            "SELECT * FROM closeness(karate, sample => 64)",
+            "closeness(sample =>) must be above 0 and at most 1; got 64",
         ),
         (
             "SELECT * FROM avg_path_length(karate, sample => 5)",
@@ -578,7 +603,8 @@ async fn planning_errors() {
         ),
         (
             "SELECT * FROM triangle_count(karate, direction => 'both')",
-            "triangle_count() takes no parameters besides the graph; got 'direction'",
+            "triangle_count() has no parameter 'direction'. Its parameters are: exclude, exclude_edges, \
+             partition",
         ),
     ] {
         assert_eq!(error(&ctx, sql).await, expected, "{sql}");
@@ -706,7 +732,7 @@ async fn named_arguments_take_any_operator() {
     assert_eq!(
         error(&ctx, "SELECT * FROM pagerank(karate, dampng = 0.5)").await,
         "pagerank() has no parameter 'dampng'; did you mean 'damping'? Its parameters are: \
-         damping, max_iter, tol, weight, direction"
+         damping, max_iter, tol, weight, direction, exclude, exclude_edges, partition"
     );
 }
 

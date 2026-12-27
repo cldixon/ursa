@@ -52,12 +52,14 @@ impl Server {
         .unwrap();
         std::fs::write(assets.join("app.js"), "export {};").unwrap();
         let console = dir.path().join("dist-console");
-        std::fs::create_dir_all(console.join("console")).unwrap();
-        std::fs::write(
-            console.join("console").join("index.html"),
-            "<!doctype html><html><head><title>console</title></head></html>",
-        )
-        .unwrap();
+        std::fs::create_dir_all(console.join("console").join("full")).unwrap();
+        for page in ["console/index.html", "console/full/index.html"] {
+            std::fs::write(
+                console.join(page),
+                "<!doctype html><html><head><title>console</title></head></html>",
+            )
+            .unwrap();
+        }
         std::fs::write(console.join("console").join("console.js"), "export {};").unwrap();
         let mut config = ursa_server::Config {
             root: dir.path().to_path_buf(),

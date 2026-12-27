@@ -1,6 +1,7 @@
-"""Tests of the parts that cannot be tried on the real downloads from everywhere:
-the formats, the download and the validator. Made-up graphs, written in exactly
-the formats the publishers use, plus LDBC's own two examples.
+"""Tests of the parts a run on a real graph does not reach: files that are cut
+short or wrong, the download, and answers that must fail the validator.
+Made-up graphs, written in exactly the formats the publishers use, plus LDBC's
+own two examples.
 
     python usecases/standard-graphs/test_standard_graphs.py      # needs networkx
 
@@ -219,7 +220,7 @@ class Validator(Base):
         got = {r["algorithm"]: r["status"] for r in validate.validate(URSA, d)}
         self.assertEqual(
             got,
-            {"BFS": "pass", "CDLP": "not covered", "LCC": "not covered", "PR": "pass",
+            {"BFS": "pass", "CDLP": "pass", "LCC": "pass", "PR": "pass",
              "SSSP": "FAIL", "WCC": "no reference"},
         )  # fmt: skip
 
@@ -264,7 +265,7 @@ class Fetch(Base):
 
     def source(self, name: str, sha: str = "") -> dict:
         return {"file": name, "url": f"{self.url}/{name}", "page": "p", "licence": "l",
-                "snapshot": "s", "sha256": sha}  # fmt: skip
+                "snapshot": "s", "sha256": sha, "manual": False}  # fmt: skip
 
     def get(self, *sources: dict) -> tuple[int, str]:
         said = io.StringIO()
@@ -285,6 +286,12 @@ class Fetch(Base):
     def test_missing_page(self):
         self.refused(lambda: self.get(self.source("none.gz")), "HTTP 404", "its page: p")
 
+    def test_manual_is_not_downloaded(self):  # road-NY, road-USA
+        src = {**self.source("a.gz"), "manual": True}
+        self.refused(lambda: self.get(src), "no longer served", "its page was: p")
+        (self.dir / "raw" / "a.gz").write_bytes(b"x")
+        self.assertIn("NOT PINNED", self.get(src)[1])
+
     def test_archive_to_validation(self):
         """A Graphalytics archive, from download to LDBC's rules."""
         g = self.dir / "g"
@@ -296,7 +303,7 @@ class Fetch(Base):
         with contextlib.redirect_stdout(io.StringIO()):
             out, _ = self.convert(prep.source_for("g", spec, raw))
         got = {r["algorithm"]: r["status"] for r in validate.validate(URSA, raw / "unpacked", out)}
-        self.assertEqual([got[a] for a in ("BFS", "PR", "SSSP", "WCC")], ["pass"] * 4)
+        self.assertEqual(got, dict.fromkeys(validate.RULES, "pass"))
 
 
 class Spec(unittest.TestCase):

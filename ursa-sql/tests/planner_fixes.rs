@@ -457,3 +457,92 @@ async fn a_join_does_not_wait_for_a_partition_that_is_not_read() {
         }
     }
 }
+
+// ---- The side of a cross join held in memory (URSA-231) ---------------------
+
+/// The cross join of `sql`'s plan and the operator that reads its left
+/// input, which it holds in memory.
+async fn held(ctx: &SessionContext, sql: &str) -> String {
+    let plan = rows(ctx, &format!("EXPLAIN {sql}")).await.join("\n");
+    let (_, below) = plan
+        .split_once("CrossJoinExec")
+        .unwrap_or_else(|| panic!("{plan}"));
+    below.to_string()
+}
+
+#[tokio::test]
+async fn a_cross_join_holds_the_input_of_fewer_rows_when_no_column_of_the_other_is_used() {
+    let ctx = ursa_engine::new_session();
+    rows(
+        &ctx,
+        "SET datafusion.explain.format = 'indent';
+         CREATE TABLE big AS SELECT value AS i FROM generate_series(1, 20000);
+         CREATE TABLE three AS SELECT * FROM (VALUES (1),(2),(3)) t(x);",
+    )
+    .await;
+    // `three` is one batch, and `big` more: the first scan is what is held.
+    for from in ["big CROSS JOIN three", "three CROSS JOIN big"] {
+        let sql = format!("SELECT x, count(*) FROM {from} GROUP BY x ORDER BY x");
+        assert_eq!(
+            rows(&ctx, &sql).await,
+            ["1 20000", "2 20000", "3 20000"],
+            "{from}"
+        );
+        let held = held(&ctx, &sql).await;
+        let sizes: Vec<&str> = held.split("partition_sizes=").skip(1).collect();
+        assert_eq!(sizes.len(), 2, "{held}");
+        assert!(sizes[0].starts_with("[1]"), "{from}: {held}");
+    }
+}
+
+#[tokio::test]
+async fn a_cross_join_of_unknown_size_with_one_row_holds_the_one_row() {
+    let ctx = ursa_engine::new_session();
+    rows(
+        &ctx,
+        "SET datafusion.explain.format = 'indent';
+         CREATE TABLE e AS SELECT value AS a, value % 7 AS b FROM generate_series(1, 9000);
+         CREATE PROPERTY GRAPH g EDGE TABLES (e SOURCE KEY (a) DESTINATION KEY (b));
+         CREATE TABLE params AS SELECT 'g' AS name, 2 AS least;",
+    )
+    .await;
+    // Under an aggregate, through a projection of both.
+    let sql = "SELECT name, count(*), max(total) - 1 FROM (
+                 SELECT name, degree + least AS total FROM degree(g) CROSS JOIN params)
+               GROUP BY name";
+    assert_eq!(rows(&ctx, sql).await, ["g 9001 2"]);
+    let plan = held(&ctx, sql).await;
+    let (one, graph) = (plan.find("DataSourceExec"), plan.find("GraphAlgorithm"));
+    assert!(one.is_some() && one < graph, "{plan}");
+    // Where its order shows, the function's rows stay in it.
+    let sql = "SELECT id, least FROM degree(g) CROSS JOIN params";
+    let plan = held(&ctx, sql).await;
+    let (one, graph) = (plan.find("DataSourceExec"), plan.find("GraphAlgorithm"));
+    assert!(graph.is_some() && graph < one, "{plan}");
+    let alone = rows(&ctx, "SELECT id, 2 FROM degree(g)").await;
+    assert_eq!(rows(&ctx, sql).await, alone);
+}
+
+#[tokio::test]
+async fn a_cross_join_stays_as_written_when_join_reordering_is_off() {
+    let ctx = ursa_engine::new_session();
+    let sql = "SELECT x, count(*) FROM big CROSS JOIN one GROUP BY x";
+    rows(
+        &ctx,
+        "SET datafusion.explain.format = 'indent';
+         SET datafusion.optimizer.join_reordering = false;
+         CREATE TABLE big AS SELECT value AS i FROM generate_series(1, 20000);
+         CREATE TABLE one AS SELECT 5 AS x;",
+    )
+    .await;
+    assert_eq!(rows(&ctx, sql).await, ["5 20000"]);
+    let held = held(&ctx, sql).await;
+    assert!(
+        !held
+            .split("partition_sizes=")
+            .nth(1)
+            .unwrap()
+            .starts_with("[1]"),
+        "{held}"
+    );
+}

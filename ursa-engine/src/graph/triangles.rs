@@ -29,7 +29,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use datafusion::arrow::array::{ArrayRef, Int64Array};
+use datafusion::arrow::array::Int64Array;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -50,6 +50,7 @@ pub use ursa_core::algo::triangle_match::Step;
 use ursa_core::algo::triangle_match::{Cursor, Match, TriangleMatches};
 
 use super::exec::{unweighted_index, Edges};
+use super::id_batches::{Column, Ids};
 use super::node::endpoint_id_type;
 use super::pattern::Triangle;
 use super::projection::{self, Columns};
@@ -491,6 +492,7 @@ impl ExecutionPlan for TriangleExec {
                 found: Vec::new(),
                 done: 0,
                 nodes: Default::default(),
+                built: Vec::new(),
             };
             let stream = futures::stream::try_unfold(reader, |mut reader| async move {
                 loop {
@@ -564,6 +566,9 @@ struct Reader {
     done: u64,
     /// The rows of the next batch.
     nodes: [Vec<u32>; 3],
+    /// Batches built and not yet given, the next last: a batch's rows are
+    /// several where their ids do not fit one (URSA-45).
+    built: Vec<RecordBatch>,
 }
 
 enum Read {
@@ -575,6 +580,9 @@ enum Read {
 
 impl Reader {
     fn read(&mut self) -> Result<Read> {
+        if let Some(batch) = self.built.pop() {
+            return Ok(Read::Batch(batch));
+        }
         let prepared = Arc::clone(&self.prepared);
         let (index, matches) = prepared.get().expect("prepared before");
         let mut entries = 0;
@@ -626,11 +634,16 @@ impl Reader {
     }
 
     fn batch(&mut self, index: &GraphIndex) -> Result<RecordBatch> {
-        let nodes = &self.nodes;
-        let batch = self.columns.batch(nodes[0].len(), |i| {
-            Ok(index.ids.gather_user(&nodes[i]) as ArrayRef)
-        })?;
+        let nodes = &mut self.nodes;
+        let rows = nodes[0].len();
+        let rows = self
+            .columns
+            .rows(rows, |i| Ok(Column::nodes(std::mem::take(&mut nodes[i]))))?;
+        self.built = rows.batches(Ids::of(index))?;
+        self.built.reverse();
+        // A column that is not given left its rows.
         self.nodes.iter_mut().for_each(Vec::clear);
-        Ok(batch)
+        let first = self.built.pop();
+        first.ok_or_else(|| DataFusionError::Internal("a batch of no rows".into()))
     }
 }

@@ -33,9 +33,8 @@ WITH walks AS (
 ), known AS (
   SELECT src, dst FROM listed UNION SELECT dst, src FROM listed
 ), scores AS (
-  SELECT w.method, s.id AS src, w.id AS dst, CAST(count(*) AS DOUBLE) AS score
-  FROM walks w JOIN walks s ON s.method = w.method AND s.walk_id = w.walk_id AND s.step = 0
-  WHERE w.step > 0 GROUP BY w.method, s.id, w.id
+  SELECT method, start AS src, id AS dst, CAST(count(*) AS DOUBLE) AS score
+  FROM walks WHERE step > 0 GROUP BY method, start, id
   UNION ALL
   SELECT 'two hops (shared neighbours)', id, other, similarity FROM node_similarity(store,
     seeds => (SELECT src FROM hidden_links), metric => 'common_neighbors', top_k => 1000,

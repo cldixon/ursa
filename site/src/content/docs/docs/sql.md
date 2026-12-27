@@ -70,7 +70,7 @@ CREATE PROPERTY GRAPH club
   );
 ```
 
-Neither vertex table names its `KEY`: each is the column the edges reference. An algorithm runs on one vertex table and one edge table, as in DuckPGQ, so name the pair after the graph: `pagerank(club, person, knows)`.
+Neither vertex table names its `KEY`: each is the column the edges reference. An algorithm runs on one vertex table and one edge table, as in DuckPGQ, so name the pair after the graph: `pagerank(club, person, knows)`. Its edges must run within that vertex table. An edge table between two, such as `wrote`, is a two-mode graph, which [`bipartite_projection`, `bipartite_sets` and `max_matching`](/docs/algorithms/#bipartite_projection-bipartite_sets-and-max_matching) take: `bipartite_projection(club, person, wrote)` joins the people who wrote the same post.
 
 ### SHOW GRAPHS and DESCRIBE GRAPH
 

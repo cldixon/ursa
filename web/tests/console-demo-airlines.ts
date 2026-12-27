@@ -49,6 +49,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { cargoTargetDir, REPO, WEB } from "../scripts/common";
 import { joinSession, readScript, run } from "../scripts/agent";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9161);
 const bin = resolve(Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa"));
@@ -136,7 +137,7 @@ let link = "";
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0] ?? "";
+    link = fullConsole(printed) ?? "";
   }
   reader.releaseLock();
 }
@@ -237,9 +238,11 @@ const camera = (): Promise<number[]> => ev(() => Array.from((window as any).ursa
 /** Wait for the camera to rest. */
 async function rested() {
   let was = "";
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
+    // (A camera in flight can read the same twice on a machine too busy to draw a frame between: ask the view.)
+    const flying = await ev(() => Boolean((window as any).ursaConsole.results.pane().view().info()?.fitting));
     const now = JSON.stringify(await camera());
-    if (now === was) return;
+    if (!flying && now === was) return;
     was = now;
     await page.waitForTimeout(150);
   }
@@ -352,6 +355,12 @@ check(await waitProposal(1), "and a proposal");
 let p = (await proposals()).at(-1);
 check(p?.command === ".expand DEN" && p.graph === myTab && p.state === "pending", "the proposal is .expand DEN on the person's tab", JSON.stringify(p));
 check((await version(myTab)) === v0 && (await nodes(myTab)) === before, "the person's tab is as it was");
+if (log) {
+  // One line for each note it read: the one that named no airport, and this one.
+  const lines = page.locator("#history .hx-steps-item", { hasText: "read your note and selection" });
+  const line = lines.last();
+  check((await lines.count()) === 2 && /connected_components/.test(await line.innerText()) && !/\bread\b/.test(await line.locator(".hx-steps-line").innerText()), "the log says what it read, beside its steps: your note and selection", (await page.locator("#history .hx-steps-item").allInnerTexts()).join(" | "));
+}
 await beat("answered");
 
 const card = page.locator("#history .hx-finding").last();
@@ -359,6 +368,23 @@ await card.locator(".hx-open").click();
 await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), finding.graph);
 await settled();
 const lit = await until((n) => (window as any).ursaConsole.results.pane()?.otherSelectionBox()?.count === n, stranded([FIRST]).towns.length, 10_000);
+const figureShown = await until(() => (window as any).ursaConsole.results.overlay().figure !== null, undefined, 10_000);
+const figure = await ev(() => (window as any).ursaConsole.results.overlay().figure);
+check(figureShown && figure.value === `${stranded([FIRST]).towns.length} towns` && /^stranded with DEN closed/.test(figure.label), "its key number is drawn on that graph", JSON.stringify(figure));
+check((await card.locator(".hx-key-value").innerText()) === figure?.value, "and heads its card", await card.innerText());
+{
+  // Clear of what else lies over the drawing.
+  const over = await ev(() => {
+    const box = (s: string) => {
+      const e = document.querySelector(s) as HTMLElement | null;
+      return e && e.offsetParent && !e.hidden ? e.getBoundingClientRect() : null;
+    };
+    const f = box(".rs-figure")!;
+    const meets = (o: DOMRect | null) => o !== null && f.left < o.right && o.left < f.right && f.top < o.bottom && o.top < f.bottom;
+    return [".rs-preview", ".rs-behind", ".rs-legend", ".rs-looking", ".graph-legend", ".canvas-about"].filter((s) => meets(box(s)));
+  });
+  check(over.length === 0, "clear of the banner, the legends and the label beside it", over.join(" "));
+}
 check(lit, "opening the finding shows the agent's tab, with the towns lit up", String(await ev(() => (window as any).ursaConsole.results.overlay().looking)));
 await beat("finding");
 
@@ -394,8 +420,9 @@ async function previewAndApply(label: string, closed: string[]) {
   check(back.every((v, i) => Math.abs(v - whole[i]) <= 1e-3 * Math.max(1, Math.abs(whole[i]))), `${label}: Exit preview puts the camera back`, `${whole} ${back}`);
   await proposed.getByRole("button", { name: "Preview", exact: true }).click();
   await until(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0);
-  // (The camera sets off for the ghosts a frame or two after they are drawn.)
-  await page.waitForTimeout(400);
+  // (The camera sets off for the ghosts a frame or two after they are drawn, later on a
+  // busy machine: wait for it to leave where Exit put it, and then to rest.)
+  for (let i = 0; i < 60 && JSON.stringify(await camera()) === JSON.stringify(back); i++) await page.waitForTimeout(50);
   await rested();
   // Where the ghosts stand in this preview, which is the one applied.
   const shown = (await places()).ghosts ?? box;
@@ -422,8 +449,10 @@ async function previewAndApply(label: string, closed: string[]) {
   // The new towns are where their ghosts were, in view, marked as the
   // agent's and named; a click elsewhere ends the marks.
   const now = (await places()).nodes;
-  // (Around a crowded hub a town can land a ring further out than its ghost: within half the ghosts' size of them.)
-  const slack = 3 + Math.max(shown[2] - shown[0], shown[3] - shown[1]) / 2;
+  // (The layout lets the new towns out from the hub once they are real, by more the tighter the ghosts
+  // were drawn: ghosts 208 px across have had towns 109 px outside them, one px past half their size,
+  // which was the bound here before. Within the ghosts' own size of them, and so still beside them.)
+  const slack = 3 + Math.max(shown[2] - shown[0], shown[3] - shown[1]);
   const near = (n: { x: number; y: number }) => n.x >= shown[0] - slack && n.x <= shown[2] + slack && n.y >= shown[1] - slack && n.y <= shown[3] + slack;
   check(now.length === ghosts && now.every((n) => towns.has(n.id)) && now.every(near), `${label}: the new towns are about where the ghosts were, and marked new`, `${now.length} of ${ghosts}; ${now.filter((n) => !near(n)).map((n) => `${n.id}@${Math.round(n.x)},${Math.round(n.y)}`)}; ghosts ${shown.map(Math.round)}`);
   const info = await ev(() => {

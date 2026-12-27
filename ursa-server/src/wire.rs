@@ -225,6 +225,15 @@ fn attach(
             )))
         }
     };
+    let database = match args.get("database") {
+        None | Some(Value::Null | Value::Bool(true)) => true,
+        Some(Value::Bool(false)) if wanted == Some(false) => false,
+        Some(other) => {
+            return Err(Error::protocol(format!(
+                "hello's database is false, for a \"new\" session, not {other}"
+            )))
+        }
+    };
     if let Some(handle) = session {
         return match wanted {
             Some(want) if want != handle.shared => Err(Error::protocol(
@@ -236,7 +245,7 @@ fn attach(
     // The protocol's default is the shared session; the shell asks for a
     // new one.
     let handle = if wanted == Some(false) {
-        shared.sessions.new_session()
+        shared.sessions.new_session(database)
     } else {
         shared.sessions.shared()
     }
@@ -251,12 +260,13 @@ fn attach(
     Ok(handle)
 }
 
-/// Tell the session a client joined, left or listens (`op` is [`JOIN`],
-/// [`LEAVE`] or [`LISTENING`]): no reply is waited for.
+/// Tell the session a client joined, left, listens or read something (`op`
+/// is [`JOIN`], [`LEAVE`], [`LISTENING`] or [`READ`]): no reply is waited for.
 ///
 /// [`JOIN`]: super::session::JOIN
 /// [`LEAVE`]: super::session::LEAVE
 /// [`LISTENING`]: super::session::LISTENING
+/// [`READ`]: super::session::READ
 pub(crate) fn notify_session(handle: &SessionHandle, client: &Value, op: &str, args: Value) {
     let (_, cancel) = watch::channel(false);
     let (reply, _) = oneshot::channel();

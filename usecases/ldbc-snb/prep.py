@@ -12,15 +12,18 @@ Two layouts are read, told apart by what is in the directory:
 
 Every size gets the same tables (``prep.sql``) and a one-row ``params.parquet``
 with a value for every query parameter (``prep_params.sql``: a fixed rule).
-Where LDBC's Interactive v1 parameter files are next to the data
-(``substitution_parameters/``), their first line replaces the rule's values,
-except for IC3 and IC14 (see ``RULE_ONLY``).
+Where LDBC's own parameters are there, their first line (for BI17 the fifth)
+replaces the rule's values: the Interactive v1 files next to the data (``substitution_parameters/``;
+not for IC3 and IC14, see ``RULE_ONLY``), and for ``--size mid`` the BI files
+``fetch.py`` downloads (see ``BI_PARAMS``). LDBC publishes no Interactive
+parameters for the BI data sets, so there the ``ic*`` values are the rule's.
 
 Usage::
 
     python3 usecases/ldbc-snb/prep.py --size sample          # writes sample/
     python3 usecases/ldbc-snb/prep.py --size mid             # SF10, <cache>/mid
     python3 usecases/ldbc-snb/prep.py --size mid --sf 1      # SF1, <cache>/sf1
+    python3 usecases/ldbc-snb/prep.py --size interactive     # LDBC's Interactive v1 SF1
     python3 usecases/ldbc-snb/prep.py --src DIR --out DIR    # any datagen output
 
 Standard library only, plus the ``ursa`` binary, which does all the work.
@@ -54,6 +57,36 @@ NO_QUOTE = "\x01"
 RULE_ONLY = (3, 14)
 # The sample's most used tag gives BI17 no rows; this one gives five.
 SAMPLE_BI17_TAG = "Hamid_Karzai"
+# LDBC's files for the BI queries, and our name for each of their columns. Where
+# there are variants, "a" is used, except for BI20: at scale factor 1 no line of
+# its "a" file that we tried (1 to 15) has an answer, and every "b" line does.
+BI_PARAMS = {
+    "bi-3": {"tagClass": "bi3_tag_class", "country": "bi3_country"},
+    "bi-5": {"tag": "bi5_tag"},
+    "bi-7": {"tag": "bi7_tag"},
+    "bi-9": {"startDate": "bi9_start", "endDate": "bi9_end"},
+    "bi-10a": {
+        "personId": "bi10_person",
+        "country": "bi10_country",
+        "tagClass": "bi10_tag_class",
+    },
+    "bi-11": {"country": "bi11_country", "startDate": "bi11_start", "endDate": "bi11_end"},
+    "bi-14a": {"country1": "bi14_country1", "country2": "bi14_country2"},
+    "bi-15a": {
+        "person1Id": "bi15_person1",
+        "person2Id": "bi15_person2",
+        "startDate": "bi15_start",
+        "endDate": "bi15_end",
+    },
+    "bi-17": {"tag": "bi17_tag", "delta": "bi17_hours"},
+    "bi-18": {"tag": "bi18_tag"},
+    "bi-19a": {"city1Id": "bi19_city1", "city2Id": "bi19_city2"},
+    "bi-20b": {"company": "bi20_company", "person2Id": "bi20_person"},
+}
+# BI17 has no rows for its first three lines at scale factor 1, so it starts at
+# the fifth, which has two.
+BI_FIRST_LINE = {"bi-17": 5}
+BI_TYPES = {"ID": "BIGINT", "INT": "INT", "DATE": "TIMESTAMP", "STRING": "VARCHAR"}
 
 PROVENANCE = """# Provenance
 
@@ -122,7 +155,7 @@ def check_v1(root: Path) -> None:
         sys.exit(f"prep.py: {root} has integer dates; use the set without -longdateformatter")
 
 
-def official_params(params: Path) -> dict[str, str]:
+def official_params(params: Path, skip: tuple[int, ...] = ()) -> dict[str, str]:
     """LDBC's first parameters for each Interactive query, as SQL by our column name."""
 
     def ts(ms: str, days: int = 0) -> str:
@@ -135,7 +168,7 @@ def official_params(params: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for n in range(1, 15):
         f = params / f"interactive_{n}_param.txt"
-        if n in RULE_ONLY or not f.exists():
+        if n in skip or not f.exists():
             continue
         with open(f, encoding="utf-8", newline="") as fh:
             row = next(csv.DictReader(fh, delimiter="|", quoting=csv.QUOTE_NONE))
@@ -159,10 +192,33 @@ def official_params(params: Path) -> dict[str, str]:
     return out
 
 
+def official_bi_params(params: Path, line: int = 1) -> dict[str, str]:
+    """A line of LDBC's parameters for each BI query, as SQL by our column name."""
+    out: dict[str, str] = {}
+    for query, names in BI_PARAMS.items():
+        with open(params / f"{query}.csv", encoding="utf-8", newline="") as f:
+            rows = list(csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE))
+        first = BI_FIRST_LINE.get(query, 1)
+        header, values = rows[0], rows[(first + line - 2) % (len(rows) - 1) + 1]
+        for column, value in zip(header, values, strict=True):
+            name, _, kind = column.partition(":")
+            if name in names:
+                quoted = value.replace("'", "''")
+                out[names[name]] = f"CAST('{quoted}' AS {BI_TYPES[kind]})"
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--size", choices=("sample", "mid"), default="sample")
+    ap.add_argument("--size", choices=("sample", "mid", "interactive"), default="sample")
     ap.add_argument("--sf", choices=("1", "10"), default="10", help="mid: the scale factor")
+    ap.add_argument(
+        "--bi-params-line",
+        type=int,
+        default=1,
+        metavar="N",
+        help="mid: which line of LDBC's BI parameter files to use (default 1)",
+    )
     ap.add_argument("--src", type=Path, help="datagen output to read instead of fetch.py's")
     ap.add_argument("--out", type=Path, help="where to write the tables")
     ap.add_argument(
@@ -183,11 +239,15 @@ def main() -> int:
     elif sample:
         src = raw / "ldbc_snb_interactive_v1_impls" / "postgres" / "test-data"
     else:
-        src = raw / f"bi-sf{a.sf}"
+        src = raw / ("interactive-sf1" if a.size == "interactive" else f"bi-sf{a.sf}")
     if not src.is_dir():
         sys.exit(f"prep.py: no data at {src}; run fetch.py first")
     out = a.out or (
-        HERE / "sample" if sample else a.cache / ("mid" if a.sf == "10" else f"sf{a.sf}")
+        HERE / "sample"
+        if sample
+        else a.cache / "interactive-sf1"
+        if a.size == "interactive"
+        else a.cache / ("mid" if a.sf == "10" else f"sf{a.sf}")
     )
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -201,7 +261,16 @@ def main() -> int:
     ursa(a.ursa, views + (HERE / "prep.sql").read_text().replace("{out}", out.as_posix()))
 
     found = [p for p in (root, root.parent) if (p / "substitution_parameters").is_dir()]
-    fixed = official_params(found[0] / "substitution_parameters") if found else {}
+    if a.size == "interactive" and not a.src:
+        params = sorted((raw / "interactive-sf1-parameters").glob("substitution_parameters*"))
+        fixed = official_params(params[0]) if params else {}
+    else:
+        fixed = official_params(found[0] / "substitution_parameters", RULE_ONLY) if found else {}
+    bi_params = sorted((raw / "bi-parameters").rglob(f"parameters-sf{a.sf}"))
+    if a.size == "mid" and not a.src:
+        if not bi_params:
+            sys.exit("prep.py: LDBC's BI parameters are missing; run fetch.py first")
+        fixed |= official_bi_params(bi_params[0], a.bi_params_line)
     if sample:
         fixed["bi17_tag"] = f"'{SAMPLE_BI17_TAG}'"
     replace = ", ".join(f"{sql} AS {name}" for name, sql in fixed.items())

@@ -4,7 +4,7 @@ WITH pairs AS (
     MATCH (na:place)<-[:part_of]-(ca:place)<-[:lives_in]-(a:person)-[:knows]->(b:person)
           -[:lives_in]->(:place)-[:part_of]->(nb:place)
     COLUMNS (a.id AS p1, b.id AS p2, ca.id AS city_id, ca.name AS city, na.name AS country1, nb.name AS country2))
-  WHERE country1 = (SELECT bi_country FROM params) AND country2 = (SELECT bi_country2 FROM params)
+  WHERE country1 = (SELECT bi14_country1 FROM params) AND country2 = (SELECT bi14_country2 FROM params)
 ), replied AS (
   SELECT DISTINCT a, b FROM GRAPH_TABLE (snb
     MATCH (a:person)<-[:has_creator]-(:message)-[:reply_of]->(:message)-[:has_creator]->(b:person)

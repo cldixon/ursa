@@ -45,7 +45,7 @@ The page (`web/public/app.js`) never calls the engine directly. It starts `engin
 | `addFile`, `files` | puts a file in `memory://uploads`, lists them | URL, list |
 | `export` | the last result as CSV, Parquet, JSON or Arrow | bytes |
 | `graph` | `.graph …`: opens a graph | UGR bytes, positions |
-| `explore` | `.expand`, `.hide`, `.show`, `.undo`, `.redo`, `.collapse` | text, a UGR delta |
+| `explore` | `.expand`, `.hide`, `.show`, `.pin`, `.unpin`, `.undo`, `.redo`, `.collapse` | text, a UGR delta |
 | `find` | `.find …` | text, selected node slots |
 | `notShown` | each node's count of edges not drawn | `Uint32Array` |
 | `inspect` | a node's or an edge's row of its table | JSON |
@@ -189,7 +189,7 @@ Part kinds:
 
 | op | args | result | notes |
 |---|---|---|---|
-| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
+| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"`, `database?: false` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
 | `cancel` | `target: id` | `{}` | Stops the running request `target`: it replies `cancelled`. Capability `cancel`, native only. The shell's dropping of typed input is `cancelInput`. |
 | `settings` | `set?: {name: value}` | all settings | The same as `SET` and `RESET` statements. |
 
@@ -290,7 +290,7 @@ Every event goes to every connection attached to the session, whichever one's re
 
 ### 4.8 Paired mode: clients, graph tabs, the Record
 
-C4's additions (URSA-88; the design is the Linear document *Console design: humans and agents in one session*, and its boards in Paper). Each is additive and behind a capability in `hello`'s reply: `clients`, `graphs`, `selection`, `record` (notes and findings), `proposals` and `pause`. A client that knows none of them, such as the shell's page, works as before.
+C4's additions (URSA-88; the design is the Linear document *Console design: humans and agents in one session*, and its boards in Paper). Each is additive and behind a capability in `hello`'s reply: `clients`, `graphs`, `selection`, `record` (notes and findings), `proposals`, `pause`, `title` and `read`. A client that knows none of them, such as the shell's page, works as before.
 
 **Clients and presence** (capability `clients`).
 
@@ -328,23 +328,34 @@ C4's additions (URSA-88; the design is the Linear document *Console design: huma
 - `selections {graph?}` gives every client's selection in a graph: `{graph, selections: [{client, nodes}]}`.
 - An agent's `graph.find` selects what it found in the agent's own selection, and sends `selection`. A human's selection is set by the page, as the user clicks.
 - `explorer.selection` is a table of every selection in the session: `client`, `client_name`, `graph` and `id` (the node's key, as text). It changes as selections do, and is never stored in a database.
-- `explorer.nodes` and `explorer.edges` (URSA-29) are what each graph tab shows, as tables: a node's `graph`, `id` (its key, as text), `label` (its vertex table) and `selected` (by any client); an edge's `graph`, `src`, `dst` (its ends' keys) and `edge` (its edge table). A hidden node or edge is not in them, so `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is tab g1's node count. The three views are built again after each step or selection, are there only while a graph tab is open, and are never stored in a database. Pins and positions are the page's (its layout places the nodes), so `pinned`, `x` and `y` wait until the page reports them.
+- `explorer.nodes` and `explorer.edges` (URSA-29) are what each graph tab shows, as tables: a node's `graph`, `id` (its key, as text), `label` (its vertex table), `selected` (by any client) and `pinned`; an edge's `graph`, `src`, `dst` (its ends' keys) and `edge` (its edge table). A hidden node or edge is not in them, so `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is tab g1's node count. The three views are built again after each step or selection, are there only while a graph tab is open, and are never stored in a database. Positions are the page's (its layout places the nodes), so `x` and `y` wait until the page reports them; pins are the session's (URSA-28).
+- **Acting on the nodes (URSA-28).** Every action that changes a drawing is a command, whether it is typed, dragged, chosen from the menu or pressed: it is in the Record, every client of the tab sees it, and `.undo` takes it back.
+  - `.pin ID [AT x y]…` holds nodes where they are drawn, or at a place in the layout's units; `.unpin ID…` and `.unpin all` let them go. A mouse or a pen that drags a node pins it where it is dropped (`.pin ID AT x y`); a finger still pans. The session keeps the pins as two columns of the graph result (`pin x`, `pin y`), so an undo, a second client and a tab drawn again have them. A grouped drawing has none.
+  - `.hide others ID…` keeps only the nodes named. The pane fills in the selection when none is named, so the command kept in the Record can be replayed.
+  - A right click, the menu key or Shift+F10 opens the menu (`graph-menu.js`): of the selection, or of the view on empty space. `?` lists the keys; `GRAPH_KEYS` is that list. Up to 200 nodes are also a listbox after the canvas, with the same keys.
+  - None of these moves the camera, but for the keys that select a node out of view, which bring it in.
+  - A delta that does not fit the drawing leaves it as it was, with the pane open, and the error is said over the view. When that is a proposal just applied, the Console draws the tab again from the session.
 - `.path FROM TO [in|out|both]` adds one shortest path between two nodes to a tab and highlights it, keeping the drawing: the path's hidden nodes are shown, the ones not drawn are added with the graph's edges among every node (as `.expand` adds them), and `.undo` takes it back. Either end may be a key that is not drawn. The Inspector's "path between" and "path from here" buttons run it.
 
 **Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.
 
 - `note.post {text, anchor?}` adds a note and gives `{id}`. `anchor` is what it is about: `{selection: {graph, nodes}}`, `{result}`, `{finding}` or `{proposal}`. Anyone may post one.
-- `finding.post {claim, body?, steps, graph?, state?}` adds a finding and gives `{id}`. `steps` are the ids of the entries that support it; `graph` the tab that shows it. `state` is `new` or `drafting` (the claim may then be empty).
-- `finding.set {id, state?, claim?, body?, steps?, note?}` changes one. Its author may change the claim, the body and the steps, and move it from `drafting` to `new`. A human may set `opened`, `kept`, `dismissed`, or `new` again (Undo).
-- A finding's entry carries `finding: {id, claim, body, steps, graph, state, by, kept_by?}`, updated in place, and each change sends a `finding` event `{finding}`.
+- `finding.post {claim, body?, steps, graph?, state?, figure?}` adds a finding and gives `{id}`. `steps` are the ids of the entries that support it; `graph` the tab that shows it. `state` is `new` or `drafting` (the claim may then be empty).
+- `figure` is a finding's key number, `{value, label, nodes?}`: `value` as it is written (`"71%"`, at most 24 characters), `label` what it is (at most 120), and `nodes` the keys of the nodes it is about (at most 100). The Console heads the finding's card with it and draws it on the finding's graph: beside its nodes while they stand close together, else at the canvas's corner.
+- `finding.set {id, state?, claim?, body?, steps?, figure?, note?}` changes one (a `null` `figure` takes it away). Its author may change the claim, the body, the steps and the figure, and move it from `drafting` to `new`. A human may set `opened`, `kept`, `dismissed`, or `new` again (Undo).
+- A finding's entry carries `finding: {id, claim, body, steps, graph, state, by, figure?, kept_by?}`, updated in place, and each change sends a `finding` event `{finding}`.
+
+**The title** (capability `title`). The session has one title, such as the question it is about. `title` gives `{title, by}`; `title.set {title}` writes it, from either side, and sends a `title` event to every client. It is one line, cut to 200 characters; empty takes it away. It lasts as long as the session. The log layout's head shows it and edits it. An agent on `/mcp` is told it as it joins, has it from `record`, and writes it with the `title` tool.
+
+**What an agent read** (capability `read`). `read {notes?, selections?}` (an agent) says which human notes it was given, and which selections. What is new to it makes an entry with `op` `read` and `read: {notes?, selection?}`; reading the same again makes none. `ursa serve` says it for an agent on `/mcp`, when `wait_for_human`, `record` or `selection` gives it one. It means that the agent was given the words, not that it acts on them. The log says it beside the agent's steps ("read your note and selection"), the workspace on the note ("read by Claude"). Nothing says what a human read: the states of findings and proposals do.
 
 **Proposals** (capability `proposals`).
 
 - `proposal.post {summary, command, graph, version?}` proposes a graph step on a graph: an explore command (`.expand 33 …`), or a `.graph …` that opens a new tab. Only an agent may post one. `version` defaults to the graph's version now. It gives `{id}`.
 - `proposal.preview {id, on?}` (a human): with `on` (the default), it runs the step on a copy of the graph and replies with its delta (part `delta`, UGR) and `{nodes, edges}` counts, without changing anything. One proposal at a time is previewing; `on: false` ends it.
 - `proposal.apply {id}` (a human) runs the step on the graph as the human who applied it. Its `activity` entry credits both: `client` is the human, and `proposed: {id, client}` names the agent's proposal.
-- `proposal.decline {id, note?}` (a human) declines it; `proposal.restore {id}` (a human) makes a declined one pending again (Undo), or stale if its graph has moved on.
-- States: `pending`, `previewing`, `applied`, `declined`, `stale`. A proposal becomes stale when its graph's version moves past the one it was made for, or its graph closes; a stale proposal cannot be previewed or applied.
+- `proposal.decline {id, note?}` (a human) declines it; `proposal.restore {id}` (a human) makes a declined one pending again (Undo), or stale if it no longer applies.
+- States: `pending`, `previewing`, `applied`, `declined`, `stale`. After a step on its graph, an open proposal is run on a copy of the graph as it is now. If it still does something there, it is `pending` on the new `version` (a preview of it ends: it was of the old graph); else it is `stale`, as when its node is hidden or the step was already taken. A proposal is stale too when its graph closes or draws something else, where the same key may be another node, and an `.undo` or `.redo` when anything changes. A stale proposal cannot be previewed or applied; it is never made pending again but by a human's Undo of declining it.
 - A proposal's entry carries `proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`, updated in place, and each change sends a `proposal` event `{proposal}`.
 
 **Errors.** A new kind, `forbidden`: the client may not do this (an agent applying a proposal, a human posting one, an agent exploring a graph it does not own).
@@ -425,9 +436,20 @@ The console is plain JavaScript modules served as they are, like the shell, with
   - *Previews*: `results.previewProposal`, `exitPreview` and `applyProposal` draw a proposal's delta as ghosts under a dashed banner; Esc leaves it. A `.graph` proposal is previewed in a temporary tab.
   - *The Record* (`history.js`, `mountRecord`; History renamed): author bars, violet for you and mint for an agent; filters All, You, the agent, Findings; a running entry with its time and Cancel, replaced in place when done; notes with their anchors; finding cards (drafting, new, opened, kept, dismissed) and proposal cards (pending, previewing, declined, stale; an applied one is its step, crediting both); a composer for SQL, a dot-command or a note, which can attach your selection. Copy as SQL keeps kept findings as comments and applied steps.
   - *The scripted agent* (`web/scripts/agent.ts`, the Bridges demo in `agent-demo.json`) drives a session from a script, for the demo and the suites `paired`, `workspace` and `record`.
-  - *Not yet:* an agent's turn (what it read, its steps grouped), which the protocol does not carry; a finding's key number (`figure: {value, label, nodes}`), which the log layout would draw on the canvas; a title for the session that every client sees.
+  - *Not yet:* an agent's turn as a thing of its own in the protocol (the log groups adjacent steps itself); the session's title in the workspace layout (the log layout's head has it).
   - *The log layout (URSA-95, board H2):* `log.js`, with `log.css`. A rail (Log, Graph, Files, Search), a log of about 540px over the Record's own state, cards, composer and previews, and a canvas whose header names the focused entry, with a Graph, Table and SQL switch. The canvas changes only when the person focuses an entry. An agent's adjacent steps fold into one line. `?layout=log` opens it, and the browser remembers the choice.
+  - *The stage layout:* `stage.js`, with `stage.css`; `?layout=stage`. The graph has the page, and what a person does with it is in one panel. It is the default of the hosted Console at every width, and of `ursa serve` under 1024px; above that `ursa serve` still opens the workspace. The layout a person chooses is kept. Its rules:
+    - **The canvas comes first.** At least 60% of the screen's area at 1440x900 and 55% of its height at 390x664, as it opens (`tests/console-stage.ts` holds it to both). What stands over the canvas (the head with Graph, Table and SQL, the legend, the line of counts, a drawer, the phone's sheet) tells the graph view how much it covers, in `--graph-clear-*`, and the drawing is fitted to what is left.
+    - **Ask and SQL are two ways into one session,** as two tabs of one panel. Ask is the Record as a conversation: notes, findings, proposals, and what agents ran. SQL is the editor, over what the person ran. Both show their results on the same canvas.
+    - **An agent's SQL is one press away, never in the way.** Each thing it ran is one line: what it did in words, its rows or nodes and edges, and its time. The words are the statement's own first comment where it has one, else made from the statement. The line opens to the exact SQL, with Copy. A proposal's command is behind its SQL button.
+    - **The rest is behind the rail:** Sources and Catalog, the Inspector, and the whole Record with its filters and Copy as SQL. Each is a drawer over the canvas, closed at first, one at a time.
+    - **Under 840px the panel is a sheet:** a bar with the two tabs, half the screen, or all of it. The bar covers none of the canvas. The rail is a menu, and the legend folds to a Key button.
+    - **Nothing in it knows the data.** It is the same panels as the other layouts', moved, not copies: the Record is mounted three times over one set of entries (`mountRecord`'s `follow`).
 - **The inspector (URSA-23):** `inspector.js`, with `inspector.css`. It shows what was selected last, in full: a node or an edge in a Graph view, or a table's row. The graph's is the graph pane's own inspector (`graph-inspector.js`), docked in the panel through `createPane`'s `inspector` option rather than floating over the view: the same label, degree, row or rows, and buttons (expand, hide, pin, path from here), whose commands go through the sink to History, marked as from the inspector; docked, it has no close button and the view keeps no room for it, and it tells its host what it shows (an `inspectorchange` event). The shell passes no mount, so its floating inspector is as it was. A table's selected row is its active cell's (`table.js`: picked by the pointer or the keyboard, marked in the gutter), shown one field a line, its name and type beside its whole value. When the selection shown goes (cleared, its drawing or its tab closed), the panel shows the other if there is one, and else says what to select. The fields are one Tab stop; `i` in the graph moves into the panel and Esc goes back; what it shows is said politely. *(Decided in URSA-23: one inspector, in the panel, not one over the graph and one beside it. A page that hides the right column hides the inspector with it.)*
+
+- **The metrics (URSA-30):** in the Inspector while a graph is shown and nothing is selected; in the log layout, the canvas's corner line opens to them. Two parts:
+  - *Rank by* (`rank.js`): a metric of the whole property graph, picked and run by the person. It is one of the engine's graph table functions as an ordinary `query`, so it is their entry in the Record; its result is closed once read, so it takes none of the 16 kept. Edges are read both ways, as `SIZE BY` and `COLOR BY` read them. Nodes are listed by value; communities and components by size, each called by its best connected member. "Size nodes" and "Colour nodes" mark the drawing in the page (`graph.js`'s `mark`, `graph-data.js`'s `dressed`), with the legend. *(Decided: a mark, not a new `.graph … SIZE BY`, which would lose the steps explored and the layout. So it is not in the session: an agent does not see it, Copy as SQL has the metric's query but not the sizes, and a reload drops it.)* A view of a query's own edges has no property graph, and says so.
+  - *This view* (`metrics.js`): nodes, edges, density, components, a degree histogram and the categories' sizes, worked out in the page from the drawing, each with SQL over `explorer.nodes` and `explorer.edges` to copy. They run nothing, so they add nothing to the Record. Above 200,000 edges they wait to be asked for.
 
 **The result tabs (URSA-14).** `results.js` and `table.js`, with `results.css`.
 
@@ -437,13 +459,35 @@ The console is plain JavaScript modules served as they are, like the shell, with
 - **The Plan view** is `explain {sql}`: the last statement's logical and physical plans as text.
 - **The SQL box** in the Editor panel is temporary, until URSA-13; `ursaConsole.run(sql)` is the run function the editor calls.
 
+### 6.1 The core, and the layers on it
+
+The page at `/console/` is the Console's core (`web/console/core.html`, `core.js`); everything above is the full Console, at `/console/full/`. The core is what is left when nothing more can be taken away, and each layer comes back on top of it once the one below is right:
+
+| Layer | What it adds |
+|---|---|
+| **0.1 Look** | Data, a query, its result as a graph or a table, what is selected, and what ran before |
+| **0.2 Keep** | Several results, saving and sharing |
+| **0.3 Your data** | Browsing files and buckets, the catalog, importing |
+| **0.4 Explore** | Expanding, hiding, pinning and searching the graph; paths and metrics |
+| **0.5 Together** | The agent, the Record, notes and proposals |
+
+What 0.1 decides:
+
+- **One loop:** pick data, run a query, see the result, select something. There is one query box, one result and one selection, which the graph and the table share. Neither has a menu, a drag or an inspector (`graph.js`'s and `graph-pane.js`'s `explore: false`).
+- **The result is the background, and everything else lies over it** (`core-layout.js`). At the left, a column: the query, then Data and History under it when they are opened, since one reads from the query to its result and a query grows downwards. The query minimizes to one line that still runs, and its edge drags the column wider. At the right, what is selected, while something is; a selected area of the graph would go there too, later. One button clears all of it, down to the graph, and brings it back; a node picked meanwhile still shows its values. The drawing is fitted to what is not covered (`--graph-clear-*`), and does not move for the selection's panel unless that covers what was picked. What is open is kept in the browser.
+- **History is the session's list, not the page's** (`core-history.js`): `history` and the `activity` event, so another tab's queries are in it and an agent's will be. An entry pressed goes back in the query and does not run until Run is pressed, since it may change data. It lasts as long as the session. Replaying a session, or going back to the data as it was, is for a later layer, over the same list.
+- **The columns say how a graph is drawn.** For rows that are nodes, the first number sizes them, the first category colours them (an algorithm's groups, or text whose values repeat), and `name` or `title` labels them (`encoding.js`). A result that is a graph only by a guess opens as a table, with Graph there to press.
+- **It is the same for any data.** The page says nothing about the data that the session did not. Its list is `catalog`'s tables and graphs; one pressed is queried in the box, a table's first 100 rows or a graph's first 1,000 edges, after whatever a person has written there.
+- **Example data is a layer around it.** `web/console/demos.js` adds one menu to the header and starts the Console (`core.js`'s `start()`), which knows nothing of it. A dataset (`?dataset=karate`; `web/demo/datasets.ts`, `web/scripts/examples.ts`) opens on its first graph, as if pressed in the list. Under `ursa serve` it is in a session of the page's own that does not open the served database (`hello {session: "new", database: false}`), so its tables never meet yours. With no dataset the page is the shared session: your data.
+- **Nothing else.** No completion, no dot-commands, no layouts and no agent, until their layer.
+
 ## 7. The web shell
 
 The shell stays the demo of the CLI: a real engine in a tab, with the tour, share links and sample datasets.
 
 - **Its graph view is frozen.** It keeps working and keeps its e2e tests, but new exploration features go into the console.
 - **It moves onto `engine-client.js` in C1,** so it runs over either transport. That is also how the spike tests the protocol: today's e2e suite, unchanged, run against `ursa serve`.
-- **Once the console runs in the browser demo (C4),** the demo site serves both. Then we decide whether the shell's graph view stays, as the quick look, or goes, leaving the shell a pure CLI demo.
+- **The console runs in the browser at console.ursagraph.dev (C4; `web/demo/`),** served by the shell's Worker: the same console on each of six example datasets, with a scripted agent in the page that answers one question on any of them. Then we decide whether the shell's graph view stays, as the quick look, or goes, leaving the shell a pure CLI demo.
 
 Removing it sooner would lose the only place the graph view is deployed and tested, before its replacement exists.
 
