@@ -66,6 +66,8 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 
 use crate::budget::prefix_alpha;
+use crate::field::{Lattice, Tone};
+use crate::field_render::{Edges, FieldRenderer, Look};
 use crate::highlight::{
     DIM_LEVEL, HIGHLIGHT_WIDTH, MARK_REACH, MIN_FRONT_RADIUS, OTHER_CASING, OTHER_GAP, OTHER_LEAST,
     OTHER_WIDTH,
@@ -109,7 +111,8 @@ struct Uniforms {
     /// Where the detail texture is drawn: its half-size in clip units, x
     /// and y, then its centre. `1, 1, 0, 0` covers the canvas.
     detail: [f32; 4],
-    /// Canvas pixels in a CSS pixel, then three unused.
+    /// Canvas pixels in a CSS pixel; how far the edges are drawn as a field
+    /// of dots ([`crate::field`]), 0 to 1; then two unused.
     ratio: [f32; 4],
 }
 
@@ -171,7 +174,7 @@ fn clip(x: f32, y: f32) -> vec2<f32> {
 
 // Premultiplied: faint ink that deepens where edges pile up.
 fn edge_ink() -> vec4<f32> {
-    let a = u.edge_alpha * u.edge_color.a * u.dim_rest;
+    let a = u.edge_alpha * u.edge_color.a * u.dim_rest * (1.0 - u.ratio.y);
     return vec4<f32>(u.edge_color.rgb * a, a);
 }
 
@@ -224,6 +227,8 @@ struct NodeOut {
     @location(4) fade: f32,
     // Another client's selection: 1, else 0.
     @location(5) other: f32,
+    // How strongly it is drawn: less, as the edges become a field of dots.
+    @location(6) shown: f32,
 };
 
 fn has(flags: u32, bits: u32) -> f32 {
@@ -274,8 +279,10 @@ fn node(
     );
     out.other = has(flags, OTHER);
     out.fade = 1.0;
+    out.shown = 1.0;
     if (!front) {
         out.fade = mix(u.dim_rest, u.dim_level, has(flags, DIMMED));
+        out.shown = 1.0 - u.ratio.y;
     }
     return out;
 }
@@ -360,7 +367,7 @@ fn node_fs(in: NodeOut) -> @location(0) vec4<f32> {
     }
     // Dimmed, a node fades toward the background but stays opaque: the
     // edges under it do not show through.
-    return vec4<f32>(mix(u.background.rgb * c.a, c.rgb, in.fade), c.a);
+    return vec4<f32>(mix(u.background.rgb * c.a, c.rgb, in.fade), c.a) * in.shown;
 }
 
 // A highlighted edge: a quad along the segment, round at both ends.
@@ -432,7 +439,7 @@ struct MarkOut {
 // Premultiplied.
 fn mark_ink(alpha: f32) -> vec4<f32> {
     var c = u.edge_color;
-    var a = alpha * u.dim_rest;
+    var a = alpha * u.dim_rest * (1.0 - u.ratio.y);
     if (alpha < 0.0) {
         c = u.highlight_color;
         a = -alpha;
@@ -704,6 +711,11 @@ pub struct Renderer {
     detail_sampler: wgpu::Sampler,
     /// The detail texture, once a refinement has needed it.
     detail: Option<Detail>,
+    /// The field of dots, once asked for ([`Renderer::set_field`]), how
+    /// crowded the drawing is, and the ink of the nodes over it.
+    field: Option<FieldRenderer>,
+    density: f32,
+    ink: u32,
     /// The format of the textures drawn into.
     format: wgpu::TextureFormat,
     uniforms: wgpu::Buffer,
@@ -1033,6 +1045,13 @@ pub enum Under {
         edges: usize,
         some_nodes: Option<usize>,
     },
+}
+
+/// What a highlighted edge's width is of its usual one with `edges` of them:
+/// a hub's hundreds, all full wide, would paint over what they lie on.
+fn crowded(edges: u32) -> f32 {
+    const FULL: f32 = 48.0;
+    (FULL / (edges as f32).max(FULL)).sqrt().max(1.0 / 3.0)
 }
 
 impl Renderer {
@@ -1410,6 +1429,9 @@ impl Renderer {
             detail_layout,
             detail_sampler,
             detail: None,
+            field: None,
+            density: 0.0,
+            ink: theme.ink,
             format,
             uniforms,
             bind_group,
@@ -1480,6 +1502,72 @@ impl Renderer {
         self.pin_color = theme.pin;
         self.agent_color = theme.agent;
         self.ghost_color = theme.ghost;
+        self.ink = theme.ink;
+    }
+
+    /// Draw the edges as a field of dots where they crowd
+    /// ([`crate::field`]), or never. The device must be able to
+    /// ([`FieldRenderer::supported`]).
+    pub fn set_field(&mut self, device: &wgpu::Device, on: bool) {
+        match on {
+            true if self.field.is_none() => {
+                self.field = Some(FieldRenderer::new(device, self.format));
+            }
+            true => {}
+            false => self.field = None,
+        }
+    }
+
+    /// The field of dots, if it is on.
+    pub fn field(&self) -> Option<&FieldRenderer> {
+        self.field.as_ref()
+    }
+
+    /// [`Renderer::field`], to change.
+    pub fn field_mut(&mut self) -> Option<&mut FieldRenderer> {
+        self.field.as_mut()
+    }
+
+    /// How crowded the drawing is ([`crate::field::density`]).
+    pub fn set_density(&mut self, density: f32) {
+        self.density = density;
+    }
+
+    /// How the edges are drawn as `camera` sees them: lines alone, without
+    /// a field.
+    pub fn tone(&self, camera: &Camera) -> Tone {
+        let density = match self.field {
+            Some(_) => self.density,
+            None => 0.0,
+        };
+        let cell = Lattice::of(camera, self.pixel_ratio).cell;
+        crate::field::tone(density, cell)
+    }
+
+    fn look(&self, camera: &Camera) -> Look {
+        let b = self.background;
+        Look {
+            camera: *camera,
+            tone: self.tone(camera),
+            rest: if self.dims_the_rest {
+                self.dim_level
+            } else {
+                1.0
+            },
+            ratio: self.pixel_ratio,
+            ink: self.ink,
+            paper: [b.r as f32, b.g as f32, b.b as f32, b.a as f32],
+        }
+    }
+
+    fn field_edges(&self) -> Edges<'_> {
+        Edges {
+            x: &self.x,
+            y: &self.y,
+            color: &self.color,
+            flags: self.any_hidden.then_some(&self.flags),
+            lines: &self.lines,
+        }
     }
 
     /// Upload new radii and colours.
@@ -1993,10 +2081,10 @@ impl Renderer {
                 1.0
             },
             dim_level: self.dim_level,
-            highlight_width: self.highlight_width,
+            highlight_width: self.highlight_width * crowded(self.highlight_edges()),
             min_front_radius: MIN_FRONT_RADIUS,
             detail,
-            ratio: [self.pixel_ratio, 0.0, 0.0, 0.0],
+            ratio: [self.pixel_ratio, self.tone(camera).dots, 0.0, 0.0],
         }
     }
 
@@ -2129,8 +2217,28 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame"),
         });
+        // The edges as a field of dots, all of them or fading in over the
+        // lines. A detail texture seen from another camera is then not
+        // drawn: the field has a count of its own, which stays sharp.
+        let look = self.look(camera);
+        let field = (self.field.as_ref()).filter(|_| look.tone.dots > 0.0);
+        let only_field = field.is_some() && look.tone.dots >= 1.0;
+        if let Some(field) = field {
+            match under {
+                Under::Detail => field.place(queue, &look),
+                _ => {
+                    let kept = match &under {
+                        Under::Both { from, .. } => Some(from),
+                        _ => None,
+                    };
+                    let from = self.field_edges();
+                    field.frame(device, queue, &mut encoder, &look, &from, edges, all, kept);
+                }
+            }
+        }
         {
             let mut pass = self.pass(&mut encoder, target, true);
+            let detail = detail.filter(|_| field.is_none() || under == Under::Detail);
             if let (Some(_), Some(texture)) = (detail, &self.detail) {
                 pass.set_pipeline(match under {
                     Under::Detail => &self.detail_copy,
@@ -2140,6 +2248,7 @@ impl Renderer {
                 pass.draw(0..6, 0..1);
             }
             match live {
+                Some(_) if only_field => {}
                 Some((_, some_nodes)) => {
                     self.pass_edges(&mut pass, 0..edges);
                     // A frame that leaves edges out leaves out marks too: a
@@ -2161,12 +2270,21 @@ impl Renderer {
                     }
                 }
                 // The nodes the texture has no copy of.
-                None if draw_nodes && self.patch.len > 0 => {
+                None if draw_nodes && self.patch.len > 0 && !only_field => {
                     pass.set_pipeline(&self.culled_nodes);
                     pass.set_vertex_buffer(0, self.patch.slice());
                     pass.draw(0..6, 0..self.patch.len);
                 }
                 None => {}
+            }
+            if let Some(field) = field {
+                if under != Under::Detail {
+                    field.pass(&mut pass);
+                }
+                if draw_nodes {
+                    field.pass_landmarks(&mut pass);
+                }
+                pass.set_bind_group(0, &self.bind_group, &[]);
             }
             if self.wide.len > 0 {
                 if self.wide_weighted.len > 0 {
@@ -2292,11 +2410,29 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("slice"),
         });
+        let look = self.look(camera);
+        let field = (self.field.as_ref()).filter(|_| look.tone.dots > 0.0);
+        let only_field = field.is_some() && look.tone.dots >= 1.0;
+        // The run is counted; the last makes the dots, over the lines.
+        let mut dots = None;
+        if let (Some(field), Slice::Edges(edges)) = (field, slice) {
+            let run = edges.start.min(all)..edges.end.min(all);
+            let last = run.end == all;
+            let from = self.field_edges();
+            let first = run.start == 0;
+            field.keep(device, queue, &mut encoder, &look, &from, run, first, last);
+            dots = last.then_some(field);
+        }
         {
             let mut pass = self.pass(&mut encoder, &detail.view, clear);
             match slice {
                 Slice::Edges(edges) => {
-                    self.pass_edges(&mut pass, edges.start.min(all)..edges.end.min(all))
+                    if !only_field {
+                        self.pass_edges(&mut pass, edges.start.min(all)..edges.end.min(all));
+                    }
+                    if let Some(field) = dots {
+                        field.pass(&mut pass);
+                    }
                 }
                 Slice::Nodes(nodes) => {
                     // The marks are between the edges and the nodes.

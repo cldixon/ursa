@@ -362,7 +362,7 @@ static assets and an R2 bucket.
   - **Saved positions and the edge cap** (#502):
     - **`POSITIONS (SELECT id, x, y …)`** draws the nodes where the query
       puts them, and no layout runs: `CREATE TABLE pos AS SELECT * FROM
-      layout_fa2(rmat);` once, then `.graph rmat POSITIONS (SELECT * FROM
+      layout_fa2(rmat, compact => true);` once, then `.graph rmat POSITIONS (SELECT * FROM
       pos)`. The query's `id` column (or else its first) is matched to the
       drawing's keys, as `NODES (query)`'s is, and `x` and `y` (or else the
       next two columns) are numbers. The engine answers with the positions
@@ -378,7 +378,7 @@ static assets and an R2 bucket.
       from, and it sends the edges' drawing order, by degree, since there
       is no hierarchy to order them by. The status line says `· saved
       positions · Done`.
-    - **They are the live layout's end state.** `layout_fa2(g)` and the
+    - **They are the live layout's end state.** `layout_fa2(g, compact => true)` and the
       view's own layout are the same coarse-to-fine ForceAtlas2 on the same
       node numbering, so its rows are where `.graph g` leaves each node, to
       the bit, less the picture's centroid (`layout_fa2` centres what it
@@ -403,7 +403,7 @@ static assets and an R2 bucket.
       raises it.
     - **Above 2,000,000 edges with no `POSITIONS`**, the status line says,
       while the layout runs, that the fine level takes about a minute and
-      offers `COPY (SELECT * FROM layout_fa2(g)) TO 'pos.parquet'`, and the
+      offers `COPY (SELECT * FROM layout_fa2(g, compact => true)) TO 'pos.parquet'`, and the
       terminal prints the statements: that `COPY` and `.graph g POSITIONS
       (SELECT * FROM 'pos.parquet')` first (the file is kept in the
       session, #517), then the same as a table (`CREATE TABLE pos AS …`,
@@ -664,8 +664,28 @@ static assets and an R2 bucket.
     of 219 MiB for the page and its workers. On karate: frames 16.7 ms
     apart (p95 20 ms), `render()` 1.4 ms, a pick 0.2 ms.
 
-  - **The aggregated view** (#498): once a graph of 200,000 nodes and
-    edges or more is laid out, it is drawn as a cut through its layout's
+  - **The field of dots**: where edges crowd they are drawn as dots on a
+    lattice, each as large as the edges through it are many, with the largest
+    nodes over them; where they are few, as after zooming in or on a small
+    graph, as lines (`ursa-viz`'s `setField`; its README says how). A graph of
+    a million edges is drawn whole this way.
+    - **Its colours** are `COLOR BY`'s or `mark()`'s, or else, on a drawing of
+      200 nodes or more with no groups and no fixed layout, the graph's
+      communities: the layout worker finds them after its first positions
+      (`{type: "communities", of}`), and `graph-communities.js` (no DOM, no
+      wasm) names each by its largest node for the legend and the tooltip.
+      A graph that does not fall into communities keeps the plain colour. A
+      node added by a step takes a neighbour's.
+    - **Its shape** is the layout's with what lies far out drawn in
+      (`Layout.setCompact`), so that a few long arms do not leave the rest in
+      a corner.
+    - `window.ursaShell.graph()` gives `field`: `{on, shown, edges,
+      landmarks, bytes, communities}`, `shown` from 0 (lines) to 1 (dots).
+
+  - **The aggregated view** (#498): asked for (`a` in the pane, or `.graph
+    detail off`), or from the start where the browser cannot draw the field
+    of dots, a graph of 200,000 nodes and edges or more is drawn, once it is
+    laid out, as a cut through its layout's
     hierarchy: a disc for each group of nodes (area by mass, the colour of
     most of its nodes, at most 12 CSS pixels in radius), the coarsest
     groups whose discs stand 20 CSS pixels apart on screen, and the 16,384
@@ -688,10 +708,9 @@ static assets and an R2 bucket.
       inspector as for any selection; a disc holding a selected node
       carries a ring, so a `.find` shows where its matches are. A node or
       an edge is picked once the view is zoomed in to the graph itself.
-    - `a` in the pane forces full detail, every node and edge as before
-      #498, and `a` again aggregates; `.graph detail on|off` is the same
-      from the terminal, and `.graph detail` says which. The choice is
-      kept from one drawing to the next.
+    - `a` in the pane aggregates, and `a` again draws every node and edge;
+      `.graph detail off|on` is the same from the terminal, and `.graph
+      detail` says which. The choice is kept from one drawing to the next.
     - A step (`.expand`, `.hide`, `.undo`) ends the aggregation for that
       drawing: the layout's hierarchy is of the graph before it.
     - The worker keeps the hierarchy's members through the layout and

@@ -117,6 +117,8 @@ pub struct View {
     marked: marked::Marked,
     /// The nodes labelled last ([`View::labels`]), in index order.
     labelled: Vec<u32>,
+    /// The field of dots.
+    field: Field,
 }
 
 /// The detail texture's side of a view.
@@ -259,6 +261,21 @@ enum How {
         some_nodes: Option<usize>,
         under: Option<Camera>,
     },
+}
+
+/// What the field of dots is drawn from ([`View::set_field`]).
+#[derive(Debug, Default)]
+struct Field {
+    /// The renderer knows how crowded the positions are.
+    density: bool,
+    /// The camera its landmarks were chosen for.
+    landmarks: Option<Camera>,
+    /// Those nodes, in index order.
+    over: Vec<u32>,
+    /// Whether any node was hidden then.
+    hidden: bool,
+    /// The last moving frame counted no edges.
+    free: bool,
 }
 
 /// The nodes for a frame that does not draw them all: the largest first.
@@ -669,6 +686,7 @@ impl View {
             fresh: (Vec::new(), false),
             marked: marked::Marked::default(),
             labelled: Vec::new(),
+            field: Field::default(),
         };
         view.spatial.max_radius = max_radius(&view.style.radius);
         if view.live.is_some() {
@@ -1046,6 +1064,7 @@ impl View {
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.moved();
+        self.field.density = false;
         self.forget_detail();
         self.marked.stale = true;
         self.renderer.set_positions(queue, &self.x, &self.y);
@@ -1726,6 +1745,7 @@ impl View {
         }
         self.rested();
         self.refresh_marks(device, queue);
+        self.prepare_field(queue);
         if std::mem::replace(&mut self.spatial.culled, true) {
             return;
         }
@@ -1740,6 +1760,78 @@ impl View {
                 })
                 .collect();
             self.renderer.set_culled_nodes(device, queue, Some(&nodes));
+        }
+    }
+
+    /// Draw the edges as a field of dots where they crowd, and as lines
+    /// where there are few ([`crate::field`]); off unless asked for. The
+    /// adapter must be able to
+    /// ([`crate::field_render::FieldRenderer::supported`]).
+    pub fn set_field(&mut self, device: &wgpu::Device, on: bool) {
+        self.renderer.set_field(device, on);
+        self.field = Field::default();
+        self.uncull();
+        self.forget_detail();
+        self.budget.moved();
+    }
+
+    /// How far the edges are drawn as a field of dots now: 0 (lines) to 1.
+    pub fn field_shown(&self) -> f32 {
+        self.renderer.tone(&self.camera).dots
+    }
+
+    /// Whether the edges are dots and nothing else is drawn of the graph
+    /// but its landmarks: the nodes cost a frame nothing.
+    fn field_alone(&self) -> bool {
+        self.field_shown() >= 1.0
+    }
+
+    /// The nodes a frame's budget has to draw, and the edges.
+    fn budgeted(&self) -> (usize, usize) {
+        let (n, m) = self.renderer.counts();
+        (if self.field_alone() { 0 } else { n }, m)
+    }
+
+    /// How crowded the drawing is, once its positions have changed, and
+    /// the nodes that stand over the field, once those or the camera have.
+    fn prepare_field(&mut self, queue: &wgpu::Queue) {
+        if self.renderer.field().is_none() {
+            return;
+        }
+        if !std::mem::replace(&mut self.field.density, true) {
+            let (src, dst) = self.edges();
+            let density = crate::field::density(&self.x, &self.y, src.len(), |e| (src[e], dst[e]));
+            let worth = crate::field::worth(self.x.len(), src.len());
+            self.renderer.set_density(density * worth);
+            self.field.landmarks = None;
+        }
+        let ratio = self.renderer.pixel_ratio;
+        if self.field.landmarks == Some(self.camera) {
+            return;
+        }
+        self.field.landmarks = Some(self.camera);
+        let mut nodes = Vec::new();
+        self.field.over.clear();
+        if self.field_shown() > 0.0 {
+            self.order_nodes();
+            let flags = self.highlight.flags();
+            let over = crate::field::landmarks(
+                &self.some.order,
+                &self.style.radius,
+                |i| flags[i] & flag::HIDDEN == 0,
+                &self.camera,
+                ratio,
+                |i| (self.x[i], self.y[i]),
+            );
+            self.field.over.clone_from(&over);
+            self.field.over.sort_unstable();
+            nodes = (over.into_iter())
+                .map(|i| i as usize)
+                .map(|i| [self.x[i], self.y[i], self.style.radius[i]])
+                .collect();
+        }
+        if let Some(field) = self.renderer.field_mut() {
+            field.set_landmarks(queue, &nodes);
         }
     }
 
@@ -1945,7 +2037,10 @@ impl View {
         };
         let fitted = radius_scale_for(area, w, h, 0.08);
         let zoomed_in = (self.camera.pixels_per_unit / self.fitted_zoom).max(1.0);
-        (fitted * zoomed_in.sqrt()).min(1.0)
+        let scale = (fitted * zoomed_in.sqrt()).min(1.0);
+        // Over a field of dots only the largest nodes are drawn, and those
+        // that are pointed at: at their full size.
+        scale + (1.0 - scale) * self.field_shown()
     }
 
     /// Draw the edges in `order`, most important first: `order[slot]` is
@@ -2129,7 +2224,7 @@ impl View {
         // The grid once the positions rest, and the nodes in view: what a
         // frame that draws every node draws of them ([`View::prepare`]).
         self.prepare(device, queue);
-        let (n, m) = self.renderer.counts();
+        let (n, m) = self.budgeted();
         let total = total_units(n, m);
         let mut frame = self.budget.frame(now_ms, total);
         if frame.moving {
@@ -2140,6 +2235,12 @@ impl View {
                 true => self.held_camera(),
                 false => None,
             };
+            // A field that is all there already costs next to nothing, and
+            // says nothing of what a frame of edges would.
+            self.field.free = under.is_some_and(|from| {
+                self.field_alone()
+                    && (self.renderer.field()).is_some_and(|f| f.covers(&from, &self.camera))
+            });
             let how = self.some_of(device, queue, nodes, edges, under);
             return Planned { frame, how };
         }
@@ -2187,7 +2288,7 @@ impl View {
         edges: usize,
         under: Option<Camera>,
     ) -> How {
-        let some_nodes = (nodes < self.renderer.counts().0).then_some(nodes);
+        let some_nodes = (nodes < self.budgeted().0).then_some(nodes);
         if let Some(some) = some_nodes {
             self.gather_some(device, queue, some);
         }
@@ -2336,6 +2437,7 @@ impl View {
     fn forget_detail(&mut self) {
         self.detail.wanted = false;
         self.detail.held = None;
+        self.field.landmarks = None;
     }
 
     /// The flags of the nodes in `dirty` changed: what that asks of the
@@ -2347,6 +2449,10 @@ impl View {
         dirty: &[std::ops::Range<usize>],
     ) {
         let (dims, hidden) = (self.highlight.dims_the_rest(), self.highlight.any_hidden());
+        // A hidden node stands over nothing.
+        if std::mem::replace(&mut self.field.hidden, hidden) || hidden {
+            self.field.landmarks = None;
+        }
         let Some(held) = self.detail.held.as_mut() else {
             return;
         };
@@ -2513,11 +2619,12 @@ impl View {
         self.renderer.make_detail(device, w as u32, h as u32);
         if self.detail.pace.is_none() {
             // A first slice of what a moving frame draws.
-            let (n, m) = self.renderer.counts();
+            let (n, m) = self.budgeted();
             let units = self.budget.prefix(total_units(n, m));
             self.detail.pace = Some(SlicePace::new(split(units, n, m).1));
         }
         let node_total = match self.draw_nodes {
+            true if self.field_alone() => 0,
             true => self.renderer.nodes_drawn() as usize,
             false => 0,
         };
@@ -2541,11 +2648,8 @@ impl View {
         });
     }
 
-    /// Have the renderer hold at least the `count` largest nodes, as they
-    /// are now: gathered again only if they changed or it holds too few
-    /// (then twice as many as asked for, so that a budget that grows a
-    /// little does not gather every frame).
-    fn gather_some(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: usize) {
+    /// Every node by its radius, largest first, unless it is known.
+    fn order_nodes(&mut self) {
         let n = self.n_nodes();
         if self.some.order.len() != n {
             let radius = &self.style.radius;
@@ -2560,6 +2664,15 @@ impl View {
                 fresh: false,
             };
         }
+    }
+
+    /// Have the renderer hold at least the `count` largest nodes, as they
+    /// are now: gathered again only if they changed or it holds too few
+    /// (then twice as many as asked for, so that a budget that grows a
+    /// little does not gather every frame).
+    fn gather_some(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: usize) {
+        let n = self.n_nodes();
+        self.order_nodes();
         let held = self.renderer.some_nodes() as usize;
         if self.some.fresh && held >= count.min(n) {
             return;
@@ -2592,7 +2705,9 @@ impl View {
 
     /// The last moving frame ([`View::draw_frame`]) cost `ms`.
     pub fn frame_cost(&mut self, ms: f64) {
-        self.budget.observe(ms);
+        if !self.field.free {
+            self.budget.observe(ms);
+        }
     }
 
     /// Draw a frame into `target`: everything, whether the view moves or

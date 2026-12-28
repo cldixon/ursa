@@ -146,8 +146,8 @@ for (let r = 0; r < runs; r++) {
     rel.levelFrameP95 = lf.p95;
     rel.levelFrameMax = lf.max;
   }
-  // The aggregated view (#498): once the layout is done the graph is drawn
-  // as a cut through its hierarchy, made by the layout worker for the
+  // The aggregated view (#498), asked for (`.graph detail off`): the graph is
+  // drawn as a cut through its hierarchy, made by the layout worker for the
   // camera at rest. What the fitted cut is (at most 20,000 discs and
   // 100,000 merged edges, or the run fails) and what it took; the frames of
   // a wheel zoom over cuts, in and back out for 2 s (the run fails over
@@ -166,6 +166,9 @@ for (let r = 0; r < runs; r++) {
   if (dataset === "rmat") {
     const graph = () => p.evaluate(() => (window as any).ursaShell.graph());
     const cutAtRest = () => p.waitForFunction(() => { const g = (window as any).ursaShell.graph(); return g && !g.cuts.waiting; }, null, { timeout: 60_000, polling: 50 });
+    await p.click("#terminal");
+    await p.keyboard.type(".graph detail off");
+    await p.keyboard.press("Enter");
     await p.waitForFunction(() => (window as any).ursaShell.graph()?.cut, null, { timeout: 60_000, polling: 50 });
     await cutAtRest();
     const fitted = await graph();

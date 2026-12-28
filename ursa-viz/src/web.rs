@@ -54,6 +54,8 @@ pub struct GraphView {
     /// How many calls in a row [`GraphView::order_edges`] has waited for
     /// the GPU to take what the last one wrote.
     order_waits: u32,
+    /// Whether the device can draw a field of dots.
+    field_supported: bool,
 }
 
 /// A view of the graph of `n_nodes` nodes and the edges `(src[i], dst[i])`
@@ -215,6 +217,7 @@ async fn view_on(canvas: HtmlCanvasElement, scene: Scene) -> Result<GraphView, J
         .map_err(js_err)?;
     let info = adapter.get_info();
     let backend = format!("{:?}", info.backend);
+    let field_supported = crate::field_render::FieldRenderer::supported(&adapter);
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("ursa-viz"),
@@ -279,6 +282,7 @@ async fn view_on(canvas: HtmlCanvasElement, scene: Scene) -> Result<GraphView, J
         selection_edges: false,
         partial: false,
         order_waits: 0,
+        field_supported,
     })
 }
 
@@ -805,6 +809,7 @@ impl GraphView {
             ("pin", &mut next.pin),
             ("agent", &mut next.agent),
             ("ghost", &mut next.ghost),
+            ("ink", &mut next.ink),
         ] {
             let value = field(name)?;
             if !value.is_undefined() && !value.is_null() {
@@ -843,6 +848,36 @@ impl GraphView {
         };
         self.view.set_theme(&self.device, &self.queue, theme);
         Ok(())
+    }
+
+    /// Draw the edges as a field of dots where they crowd, and as lines
+    /// where they are few; off by default. Returns whether it is on: a
+    /// device that cannot (WebGL2 with no way to add up half floats) draws
+    /// lines as ever.
+    #[wasm_bindgen(js_name = setField)]
+    pub fn set_field(&mut self, on: bool) -> bool {
+        let on = on && self.field_supported;
+        self.view.set_field(&self.device, on);
+        on
+    }
+
+    /// How far the edges are drawn as dots now: 0 (lines) to 1.
+    #[wasm_bindgen(getter, js_name = fieldShown)]
+    pub fn field_shown(&self) -> f32 {
+        self.view.field_shown()
+    }
+
+    /// Edges counted into the field so far, over every frame, and the
+    /// nodes that stand over it.
+    #[wasm_bindgen(js_name = fieldInfo)]
+    pub fn field_info(&self) -> Vec<f64> {
+        (self.view.renderer().field()).map_or(Vec::new(), |f| {
+            vec![
+                f.counted() as f64,
+                f64::from(f.landmarks()),
+                f.texture_bytes() as f64,
+            ]
+        })
     }
 
     /// Draw nodes as well as edges (on by default).
@@ -2151,6 +2186,9 @@ impl Layout {
     /// level 0 they are [`Layout::positions`].
     #[wasm_bindgen(js_name = levelPositions)]
     pub fn level_positions(&self) -> js_sys::Float32Array {
+        if let Some((x, y)) = self.layout.compact_level_positions() {
+            return positions_array(&x, &y);
+        }
         let (x, y) = self.layout.level_positions();
         positions_array(x, y)
     }
@@ -2198,6 +2236,22 @@ impl Layout {
         )?;
         set("totalEdges", (g.edges.total as u32).into())?;
         Ok(out.into())
+    }
+
+    /// Draw in what lies far out of the drawing, in the positions this
+    /// gives from now on (coarse to fine alone): a few long arms do not
+    /// then shrink the rest to a corner. Off until asked for; the layout
+    /// runs the same either way.
+    #[wasm_bindgen(js_name = setCompact)]
+    pub fn set_compact(&mut self, on: bool) {
+        self.layout.set_compact(on);
+    }
+
+    /// The graph's communities, to colour it by: Louvain's, the `most`
+    /// largest numbered from 0 up, and `most` for a node in any other.
+    /// `undefined` if the graph does not fall into communities.
+    pub fn communities(&self, most: u32) -> Option<Vec<u32>> {
+        self.layout.communities(most as usize)
     }
 
     /// Whether [`Layout::cut`] has a hierarchy to cut: coarse to fine,
@@ -2397,6 +2451,9 @@ impl Layout {
     /// here first.)
     pub fn positions(&mut self) -> js_sys::Float32Array {
         self.layout.prolong();
+        if let Some((x, y)) = self.layout.compact_positions() {
+            return positions_array(&x, &y);
+        }
         let (x, y) = self.layout.positions();
         positions_array(x, y)
     }

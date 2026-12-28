@@ -17,13 +17,13 @@ use crate::algo::{algebraic_connectivity, fiedler, SpectralParams};
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
     biconnected_components_from, bridges_from, closeness_directed, closeness_sampled,
-    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
-    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
-    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
-    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
-    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
-    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
-    Lowpoint, MultilevelParams, PageRankParams,
+    closeness_weighted_directed, clustering_from_degrees, compact_layout,
+    connected_components_strong, connected_components_weak, core_number, degree, edge_betweenness,
+    edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted, label_propagation,
+    layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, lowpoint,
+    neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted,
+    triangles_and_degrees, triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel,
+    Fa2Params, LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
@@ -855,6 +855,7 @@ impl<'a> Evaluator<'a> {
                 lin_log,
                 theta,
                 jitter_tolerance,
+                compact,
                 seed,
             } => {
                 let base = if multilevel {
@@ -873,11 +874,18 @@ impl<'a> Evaluator<'a> {
                     seed,
                 };
                 xy(in_original(topo, |topo| {
-                    if multilevel {
+                    let (mut x, mut y) = if multilevel {
                         coarse_to_fine(topo, mask, fa2, iterations)
                     } else {
                         layout_fa2(topo, mask, fa2)
+                    };
+                    if compact {
+                        let view = undirected_view(topo, mask);
+                        let ends = view.get().offsets.windows(2);
+                        let mass: Vec<f32> = ends.map(|w| (w[1] - w[0]) as f32 + 1.0).collect();
+                        compact_layout(&mut x, &mut y, &mass);
                     }
+                    (x, y)
                 }))
             }
             Call::LayoutFr {

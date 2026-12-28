@@ -505,7 +505,7 @@ async fn saved_positions_round_trip_through_a_session_file() {
     }
     let out = run(
         &mut shell,
-        "COPY (SELECT * FROM layout_fa2(g)) TO 'pos.parquet';",
+        "COPY (SELECT * FROM layout_fa2(g, compact => true)) TO 'pos.parquet';",
     )
     .await;
     assert_eq!(out["err"], "", "{out}");

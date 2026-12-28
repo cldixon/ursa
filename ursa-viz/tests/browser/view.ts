@@ -79,6 +79,11 @@
 // frames read back at two zooms, a group picked for its nodes, and the
 // graph's own frame, byte for byte, once the cut is cleared. ONLY=cut runs
 // these alone.
+//
+// Then the field of dots, on WebGL2: the karate club stays lines, the same
+// frame; R-MAT with 100K edges is dots, the same in slices as at once; a pan
+// and a zoom count no edges and teach the budget nothing; and zoomed in far
+// enough, or turned off, it is lines. ONLY=field runs these alone.
 import { chromium, type Page } from "playwright";
 import { file } from "bun";
 import { extname, join, normalize, resolve } from "node:path";
@@ -2042,6 +2047,81 @@ if (!ONLY || "cut".startsWith(ONLY)) {
     `${name}: ${r.backend} · groups by zoom step ${JSON.stringify(r.sizes)}, the graph itself at step ${r.reached} · read back ${r.cuts.map((c: any) => `step ${c.steps}: ${c.groups} discs (${c.merged} of more than one node), ${c.edges} of ${c.totalEdges} edges, ${c.labels} labels, a selected group changed ${c.ringed} bytes`).join("; ")} · ` +
       `cleared, ${r.nearDiffer} bytes differ from the graph's frame zoomed in and ${r.fittedDiffer} fitted · the layout holds ${Math.round(r.bytes / 1024)} KB for its cuts`,
   );
+  await gl.close();
+}
+// The field of dots.
+if (!ONLY || "field".startsWith(ONLY)) {
+  const gl = await chromium.launch({ args: ["--disable-features=WebGPU"] });
+  for (const [name, query] of [
+    ["field karate", "graph=karate&result=xy"],
+    ["field rmat 100K", "graph=rmat&scale=14&edges=100000&result=1"],
+  ]) {
+    const page = await gl.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
+    page.on("pageerror", (e) => failures.push(`${name}: ${e.message}`));
+    page.on("console", (m) => m.type() === "error" && failures.push(`${name}: ${m.text()}`));
+    await page.goto(`${base}?${query}`);
+    await page.waitForFunction(() => (window as any).stats?.layoutDone, null, { timeout: 120_000, polling: 100 });
+    const r: any = await page.evaluate(async (small) => {
+      const w = window as any, view = w.view;
+      const [W, H] = [view.camera()[3], view.camera()[4]];
+      w.pauseFrames(true);
+      await new Promise((r) => setTimeout(r, 200));
+      const out: any = { problems: [] as string[] };
+      const problem = (what: string) => out.problems.push(what);
+      const differ = (a: Uint8Array, b: Uint8Array) => { let d = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) d++; return d; };
+      let now = 100_000;
+      const rest = async () => {
+        view.renderFrame((now += 1000));
+        while (view.refine(performance.now())) await new Promise((r) => setTimeout(r));
+        view.renderFrame((now += 1000));
+      };
+      const read = () => { view.render(); return view.snapshot(); };
+      const lines = await read();
+      if (!view.setField(true)) problem("WebGL2 here cannot draw the field");
+      const dots = await read();
+      out.shown = view.fieldShown;
+      if (small) {
+        if (view.fieldShown !== 0 || differ(lines, dots)) problem(`a small graph is not lines as ever: ${view.fieldShown}, ${differ(lines, dots)} pixels differ`);
+        return out;
+      }
+      if (out.shown !== 1) problem(`a dense graph is dots only ${out.shown} of the way`);
+      out.changed = differ(lines, dots);
+      if (!(out.changed > 0.02 * W * H)) problem(`the field changed ${out.changed} pixels`);
+      // Drawn in slices, it is the frame drawn at once.
+      view.pan(3, 0);
+      view.pan(-3, 0);
+      view.renderFrame((now += 16));
+      await rest();
+      const refined = await view.snapshotRefined();
+      const once: Uint8Array = await view.snapshot();
+      out.sliced = refined ? once.reduce((most, v, i) => Math.max(most, Math.abs(v - refined[i])), 0) : -1;
+      // (But for the rounding of half floats added in another order.)
+      if (!(out.sliced >= 0 && out.sliced <= 3)) problem(`in slices, a channel differs by ${out.sliced} from the frame drawn at once`);
+      // A pan and a zoom move the count there is: no edge is counted, and
+      // the budget learns nothing from it.
+      const [counted, frames] = [view.fieldInfo()[0], view.frameInfo().frames];
+      for (let i = 0; i < 10; i++) { view.pan(7, 3); view.renderFrame((now += 16)); view.frameCost(16); }
+      for (let i = 0; i < 5; i++) { view.zoom(1.02, W / 2, H / 2); view.renderFrame((now += 16)); view.frameCost(16); }
+      out.countedMoving = view.fieldInfo()[0] - counted;
+      if (out.countedMoving) problem(`moving counted ${out.countedMoving} edges`);
+      if (view.frameInfo().frames !== frames) problem("the budget learned from frames that counted nothing");
+      // Far enough in, lines again; and out, the first frame.
+      view.fit();
+      const fitted = await read();
+      view.zoom(4000, W / 2, H / 2);
+      view.render();
+      out.near = view.fieldShown;
+      if (out.near !== 0) problem(`zoomed in 4,000 times it is still dots: ${out.near}`);
+      view.fit();
+      if (differ(fitted, await read())) problem("fitted again, the frame differs");
+      view.setField(false);
+      if (differ(lines, await read())) problem("turned off, the lines are not what they were");
+      return out;
+    }, name === "field karate").catch((e) => ({ problems: [String(e)] }));
+    for (const what of r.problems) failures.push(`${name}: ${what}`);
+    console.log(`${name}: ${JSON.stringify(r)}`);
+    await page.close();
+  }
   await gl.close();
 }
 server.stop();

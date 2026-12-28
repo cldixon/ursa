@@ -31,6 +31,7 @@ mod clustering;
 mod cohesion;
 mod coloring;
 mod communities;
+mod compact;
 mod components;
 mod dag;
 mod degree;
@@ -140,6 +141,7 @@ pub use clustering::{
 pub use cohesion::{edge_support, truss_number, EdgeCounts};
 pub use coloring::{coloring, independent_set, ColoringStrategy};
 pub use communities::{community_totals, CommunityTotals};
+pub use compact::compact_layout;
 pub use components::{
     connected_components_strong, connected_components_weak, connected_components_weak_without,
 };

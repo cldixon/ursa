@@ -1841,6 +1841,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  shakes more.",
             )
             .within(Range::above(0.0)),
+            param(
+                "compact",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Draw in what lies far out, as the graph view's live drawing does: every node \
+                 keeps its direction from the middle. A graph of under 200 nodes stays as it is.",
+            ),
             SEED,
         ],
         outputs: XY,
@@ -1854,6 +1861,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             lin_log: v.bool("lin_log"),
             theta: v.optional_float("theta"),
             jitter_tolerance: v.float("jitter_tolerance"),
+            compact: v.bool("compact"),
             seed: v.seed("seed"),
         },
     },

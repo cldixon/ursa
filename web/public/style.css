@@ -53,6 +53,8 @@
   --graph-highlight: #d9480f;
   --graph-selection: var(--ursa-actor-you);
   --graph-pin: #1450b4;
+  /* The largest nodes, over a field of dots of every colour. */
+  --graph-ink: #120e1f;
   --graph-agent: var(--ursa-actor-agent);
   --graph-ghost: var(--ursa-actor-agent-dash);
 }
@@ -90,6 +92,7 @@
     --graph-other: #6b6963;
     --graph-highlight: #ffa94d;
     --graph-pin: #7fc4f2;
+    --graph-ink: #f5f3ff;
   }
 }
 
@@ -106,6 +109,7 @@
   --graph-other: #6b6963;
   --graph-highlight: #ffa94d;
   --graph-pin: #7fc4f2;
+  --graph-ink: #f5f3ff;
 }
 
 /* Every font is the design system's, from fonts.css: Geist for the bar and

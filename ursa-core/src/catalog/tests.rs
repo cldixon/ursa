@@ -207,6 +207,7 @@ fn pagerank_defaults_are_networkxs() {
             ("lin_log", Bool(false)),
             ("theta", Null),
             ("jitter_tolerance", Float(1.0)),
+            ("compact", Bool(false)),
             ("seed", Null),
         ]
     );
@@ -2086,4 +2087,38 @@ fn louvain_levels_come_from_one_run() {
         caveats[0].to_string(),
         format!("louvain(level => 99): {there_are}, so this is the last")
     );
+}
+
+#[test]
+fn a_compact_layout_is_the_layout_drawn_in() {
+    // A dense middle of 300 nodes, and a chain of 60 hanging from it.
+    let mut edges: Vec<(u32, u32)> = (0..300u32)
+        .flat_map(|a| [1, 7, 31].map(|d| (a, (a + d) % 300)))
+        .collect();
+    edges.extend((300..360).map(|a| (if a == 300 { 0 } else { a - 1 }, a)));
+    let (src, dst): (Vec<u32>, Vec<u32>) = edges.into_iter().unzip();
+    let t = Topology::build(360, src, dst);
+    let run = |compact: bool| {
+        let call = lookup("layout_fa2")
+            .unwrap()
+            .resolve([("compact", Arg::Bool(compact))])
+            .unwrap()
+            .call;
+        let mut eval = Evaluator::new(&t, None);
+        let columns = [0, 1].map(|output| {
+            let column = eval
+                .column(&call, Inputs::default(), output, OutputDtype::F64)
+                .unwrap();
+            let column = column.as_any().downcast_ref::<Float32Array>().unwrap();
+            column.values().to_vec()
+        });
+        columns
+    };
+    let [mut x, mut y] = run(false);
+    let mass: Vec<f32> = (0..360)
+        .map(|v| t.undirected().degree(v) as f32 + 1.0)
+        .collect();
+    crate::algo::compact_layout(&mut x, &mut y, &mass);
+    assert_eq!(run(true), [x.clone(), y.clone()]);
+    assert_ne!(run(false), [x, y]);
 }

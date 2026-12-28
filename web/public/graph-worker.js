@@ -37,6 +37,12 @@
 //     GraphView.setEdgeOrder, and the ms it took to compute. The layout has
 //     the hierarchy the order comes from (Layout.edgeOrder).
 //
+// Then, where "start" has `communities: true`, once,
+//   {type: "communities", of, ms}: each node's community (Layout.communities:
+//     Louvain's, the 8 largest numbered from 0 by size and 8 for any other;
+//     a Uint32Array, transferred), or null where the graph does not fall
+//     into communities; and the ms it took.
+//
 // A large graph is drawn a level at a time (#497): while the layout is at
 // a coarse level of its hierarchy, the page gets that level as a graph of
 // its own, not every node's position prolonged from it. `coarse` in
@@ -130,6 +136,8 @@ let coarse = false;
 let levelEdges = 0;
 /** A graph of this many nodes and edges is drawn a level at a time: its layout takes a second or more. */
 const COARSE_FROM = 200_000;
+/** The communities told apart, as many as the page has colours for; the rest are "other". */
+const COMMUNITIES = 8;
 /** The most merged edges of a level sent to the page: the heaviest. */
 const LEVEL_EDGES = 1 << 14;
 
@@ -159,10 +167,13 @@ async function handle(data) {
         times.hierarchy = performance.now();
         coarse = false;
         postOrder(data);
+        postCommunities(data);
         send({ type: "done" });
         return;
       }
       layout = make(Layout, data);
+      // Drawn within reach: a few long arms do not shrink the rest to a corner.
+      layout.setCompact(true);
       prepareMs = null;
       times.hierarchy = performance.now();
       budgetMs = data.budgetMs ?? 100;
@@ -183,6 +194,7 @@ async function handle(data) {
       // Before the layout comes down a level: the hierarchy the order is
       // read from is let go level by level.
       postOrder(data);
+      postCommunities(data);
       run();
     } else if (data.type === "cut") {
       postCut(data);
@@ -322,6 +334,14 @@ function postOrder({ src, dst }) {
   // the order into an array of this worker's, to give away (#501).
   const order = layout.edgeOrder(src, dst);
   self.postMessage({ type: "order", order, ms: performance.now() - t }, [order.buffer]);
+}
+
+/** Each node's community, to colour it by, or null for a graph that does not fall into any. */
+function postCommunities({ communities }) {
+  if (!communities) return;
+  const t = performance.now();
+  const of = layout.communities(COMMUNITIES) ?? null;
+  self.postMessage({ type: "communities", of, ms: performance.now() - t }, of ? [of.buffer] : []);
 }
 
 /**

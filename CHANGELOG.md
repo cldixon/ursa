@@ -27,6 +27,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   joined edges, an undirected edge, a path search, or a variable that can be a
   row of several tables. It is a column of its own; the query around
   `GRAPH_TABLE` computes with the number or filters on it.
+- **The graph view draws dense graphs as a field of dots.** Past a few
+  thousand edges, lines are a blot. Where edges crowd they are now dots on a
+  lattice, larger where more edges cross, with the largest nodes standing over
+  them; zoom in, or draw a small graph, and they are lines as before. A graph
+  of a million edges is drawn whole this way instead of as groups of nodes,
+  which `a` or `.graph detail off` still draws.
+- **The graph view colours a graph by its communities** where the query says
+  no `COLOR BY`: on a drawing of 200 nodes or more, each of the eight largest
+  communities (Louvain) has a colour, named in the legend by its largest
+  node. A graph with no communities to speak of keeps one colour.
+- **`layout_fa2(g, compact => true)`** draws in what lies far out, as the
+  graph view now does, so that a few long arms do not leave the rest of the
+  picture in a corner. Positions saved with it are the graph view's own; the
+  default is `false`, and returns the positions it did.
 
 ### Changed
 
