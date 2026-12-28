@@ -305,6 +305,28 @@ The condition is read of one edge at a time, so it can use only the edge's own c
 
 The search uses the graph's one index and passes over the edges left out, so a condition builds no second index. It reads the condition's columns once; the edges kept are remembered for the session, for the last four conditions on each graph.
 
+### An aggregate over a path's edges
+
+A quantified edge stands for several edges, so `e.amount` is not one value; an aggregate of it in `COLUMNS` is, over the edges of each path:
+
+```sql
+SELECT * FROM GRAPH_TABLE (karate
+  MATCH p = ANY SHORTEST (a WHERE a.id = 16)-[e]-*(b WHERE b.id = 26)
+  COLUMNS (vertices(p) AS members, count(e.src) AS ties, max(e.dst) AS highest)
+);
+```
+
+```text
+┌───────────────────────┬───────┬─────────┐
+│        members        │ ties  │ highest │
+│ List(non-null Int64)  │ Int64 │  Int64  │
+├───────────────────────┼───────┼─────────┤
+│ [16, 5, 0, 8, 33, 26] │     5 │      33 │
+└───────────────────────┴───────┴─────────┘
+```
+
+Any aggregate function works (`sum(e.amount)` is a path's cost, `array_agg(e.kind)` its edges' kinds), in an expression too, and it reads that one edge's properties. A path of no edges has none to aggregate: its `count` is 0 and its other aggregates are NULL. An aggregate over the matches themselves goes outside, as `SELECT count(*) FROM GRAPH_TABLE (…)`.
+
 ### How many paths
 
 A `count(*)` of the walks of a quantified edge, alone or grouped by `path_length(p)` or by the key of one end, counts them without holding any, so `ursa.max_paths` does not limit it; a count too large for a `BIGINT` is an error. Any other path search holds its paths in memory, and stops with an error once it holds more than `ursa.max_paths` (10,000,000 unless `SET`; `0` for no limit). The error names the setting and what to do:
@@ -386,7 +408,7 @@ FROM params, LATERAL GRAPH_TABLE (karate
 These are refused with a message:
 
 - a path mode on a path of more than one edge; a selector on one beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
-- a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` (use `edges(p)`), and aggregates in `COLUMNS` (aggregate outside: `SELECT count(*) FROM GRAPH_TABLE (…)`);
+- a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
 - a quantified edge between two vertex tables, and a quantified edge (or the edge of a path with a variable, selector or mode) that can be a row of several edge tables: give it a label;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
 - `ONE ROW PER VERTEX` and `ONE ROW PER STEP`: return `vertices(p)` or `edges(p)` and `unnest` them;

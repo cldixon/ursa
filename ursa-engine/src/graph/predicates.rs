@@ -319,7 +319,7 @@ fn several_edges(e: &str, lowered: &Lowered) -> datafusion::error::DataFusionErr
         .any(|s| s.edge == e && s.quantifier != Quantifier::ONCE);
     plan(match quantified {
         true => format!(
-            "in GRAPH_TABLE: edge '{e}' is quantified, so it stands for several edges; use edges(p), or an aggregate once group variables are supported"
+            "in GRAPH_TABLE: edge '{e}' is quantified, so it stands for several edges; use an aggregate in COLUMNS, as sum({e}.amount), or edges(p)"
         ),
         false => format!(
             "in GRAPH_TABLE: edge '{e}' is the edge of a searched path (one with a path variable, a selector or a path mode), so it is not read as a row yet; use edges(p)"

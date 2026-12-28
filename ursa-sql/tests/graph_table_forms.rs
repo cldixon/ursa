@@ -322,8 +322,8 @@ async fn a_quantified_edge_variable_says_it_stands_for_several_edges() {
                 ))
             )
             .await,
-            "in GRAPH_TABLE: edge 'k' is quantified, so it stands for several edges; use \
-             edges(p), or an aggregate once group variables are supported",
+            "in GRAPH_TABLE: edge 'k' is quantified, so it stands for several edges; use an \
+             aggregate in COLUMNS, as sum(k.amount), or edges(p)",
         );
     }
     assert_contains(
@@ -462,8 +462,9 @@ async fn path_features_not_supported_yet_say_what_to_write() {
     for (rest, expected) in [
         (
             format!("{knows} COLUMNS (count(*) AS n)"),
-            "in GRAPH_TABLE: aggregates in COLUMNS need a quantified edge variable, which is not \
-             supported yet; aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)",
+            "in GRAPH_TABLE: aggregates in COLUMNS need a quantified edge variable, as \
+             sum(e.amount) for -[e]->{1,3}: they are over the edges of a path. To aggregate over \
+             the matches, aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)",
         ),
         (
             format!("{knows} COLUMNS (a.id, sum(k.createDate))"),

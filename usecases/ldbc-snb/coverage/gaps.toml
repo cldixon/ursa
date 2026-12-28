@@ -10,19 +10,6 @@
 # issue   the Linear issue it belongs to; "" when there is none that we know of
 
 [[gap]]
-id = "group-variable-aggregate"
-kind = "missing"
-issue = "URSA-34, item 3"
-title = "An aggregate over the edges of a path: its cost"
-queries = ["IC14 v1", "IC14 v2"]
-expect = "is quantified, so it stands for several edges"
-sql = """
-SELECT * FROM GRAPH_TABLE (trust
-  MATCH p = ALL SHORTEST (a:person WHERE a.id = 2199023255787)-[k:trusted]->*(b:person WHERE b.id = 2199023255767)
-  COLUMNS (vertices(p) AS people, sum(k.weight) AS cost))
-"""
-
-[[gap]]
 id = "one-row-per-step"
 kind = "missing"
 issue = "URSA-34, item 4"

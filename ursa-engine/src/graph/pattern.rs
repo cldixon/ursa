@@ -1343,6 +1343,9 @@ pub struct Segment {
     /// The condition written in the edge, `-[e WHERE …]->*`, which every edge
     /// of a path must satisfy.
     pub condition: Option<EdgeCondition>,
+    /// The edge table's properties, as [`Source::columns`] lists them: what
+    /// an aggregate over the path's edges, `sum(e.amount)`, reads.
+    pub properties: Option<Vec<(String, String)>>,
 }
 
 /// A condition on the edges of a searched path. It reads one edge, by
@@ -2342,14 +2345,13 @@ fn lower_one(
             _ => None,
         };
         // An edge with a condition that is not searched is joined.
+        let needed = [e.source.as_str(), e.destination.as_str()];
+        let edge_properties = properties(&e.table, &e.labels(), &needed, schema_of)?;
         let condition = match bindings[&step.edge].conditions.as_slice() {
-            [sql] => {
-                let needed = [e.source.as_str(), e.destination.as_str()];
-                Some(EdgeCondition {
-                    sql: sql.clone(),
-                    columns: properties(&e.table, &e.labels(), &needed, schema_of)?,
-                })
-            }
+            [sql] => Some(EdgeCondition {
+                sql: sql.clone(),
+                columns: edge_properties.clone(),
+            }),
             _ => None,
         };
         segments.push(Segment {
@@ -2376,6 +2378,7 @@ fn lower_one(
             starts,
             targets,
             condition,
+            properties: edge_properties,
         });
     }
 

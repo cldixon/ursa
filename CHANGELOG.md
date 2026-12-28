@@ -42,6 +42,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **Aggregates over the edges of a path** (URSA-34). In `COLUMNS`, an
+  aggregate that reads a quantified edge is over the edges of each path:
+  `MATCH p = ALL SHORTEST (a)-[e]->*(b) COLUMNS (vertices(p), sum(e.weight) AS
+  cost)`. Any aggregate function works, in an expression too, and it reads
+  that one edge's properties. A path of no edges has a `count` of 0 and
+  NULL for any other aggregate. Before, an edge's property could not be read
+  from a quantified edge at all.
 - **`LATERAL GRAPH_TABLE` reads the tables before it** (URSA-34,
   URSA-141). `FROM params, LATERAL GRAPH_TABLE (g MATCH (a WHERE a.id =
   params.person)-[e]->(b) COLUMNS (b.id))` matches the pattern once for each

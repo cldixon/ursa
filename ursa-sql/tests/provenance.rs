@@ -527,6 +527,8 @@ async fn the_pattern_matching_page_examples() {
         "paths:\nursa.pattern = [{\"directed\":true,\"edge\":\"e\",\"from\":\"a\",\
          \"label\":\"ties\",\"max\":null,\"min\":1,\"to\":\"b\"}]"
             .to_string(),
+        // Aggregates over the path's edges are new values.
+        format!("members: path_nodes karate members p\nties:\nhighest:\n{search}"),
         format!("steps:\n{search}"),
         // LATERAL: the pattern's description comes through the join.
         "n:\nnear:\nursa.pattern = [{\"directed\":false,\"edge\":\"e\",\"from\":\"a\",\
