@@ -195,19 +195,25 @@ async fn element_id_of_a_node_is_its_key_and_of_an_edge_its_row() {
 | 3  | 5  | [5] |
 +----+----+-----+"
     );
-    for (rest, expected) in [
-        (
-            "(a:Person)-[k:knows]->(b:Person) COLUMNS (element_id(k))",
-            "element_id(k) of an edge is its row in the edge table, which only a path search \
-             reads for now; name the path, as p = (a)-[k]->(b), or return edges(p)",
-        ),
-        (
-            "p = (a:Person WHERE a.id = 0)-[k:knows]->{1,2}(b:Person) COLUMNS (element_id(k))",
-            "edge 'k' is quantified, so it stands for several edges",
-        ),
-    ] {
-        assert_contains(&err(&ctx, &pg(rest)).await, expected);
-    }
+    // A joined edge's is the same row (URSA-144).
+    let joined = "(a:Person WHERE a.id = 1)-[k:knows]->(b:Person) \
+                  COLUMNS (b.id AS id, element_id(k) AS ek)";
+    assert_eq!(
+        ok(&ctx, &format!("{} ORDER BY id", pg(joined))).await,
+        "\
++----+----+
+| id | ek |
++----+----+
+| 2  | 4  |
+| 3  | 5  |
++----+----+"
+    );
+    let quantified =
+        "p = (a:Person WHERE a.id = 0)-[k:knows]->{1,2}(b:Person) COLUMNS (element_id(k))";
+    assert_contains(
+        &err(&ctx, &pg(quantified)).await,
+        "edge 'k' is quantified, so it stands for several edges",
+    );
 }
 
 #[tokio::test]

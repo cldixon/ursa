@@ -348,7 +348,7 @@ async fn refusals() {
             "has no upper bound, so its walks are endless",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person)-[k:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person)-[k:knows]->{1,2}(b)-[:knows]->(c) COLUMNS (a.id))",
             "must be one edge between two nodes for now",
         ),
         (
@@ -662,4 +662,92 @@ async fn a_path_search_builds_only_the_columns_the_query_reads() {
         .await,
         rows(&ctx, &format!("SELECT DISTINCT b FROM {whole} ORDER BY b")).await
     );
+}
+
+// ---- A path variable over several single edges (URSA-34) --------------------
+
+#[tokio::test]
+async fn a_path_variable_over_several_single_edges() {
+    let ctx = students().await;
+    // Daniel's walks of two edges: the nodes' ids and the edges' rows in
+    // `know`, as `edges(p)` of a searched path numbers them.
+    let two = "SELECT * FROM GRAPH_TABLE (pg
+                 MATCH p = (a:person WHERE a.id = 0)-[e:knows]->(b)-[:knows]->(c)
+                 COLUMNS (vertices(p), edges(p), path_length(p), c.name)) ORDER BY 1";
+    assert_eq!(
+        rows(&ctx, two).await,
+        [
+            "[0, 1, 2]|[0, 4]|2|Gabor",
+            "[0, 1, 3]|[0, 5]|2|Peter",
+            "[0, 2, 3]|[1, 6]|2|Peter",
+            "[0, 3, 0]|[2, 3]|2|Daniel",
+        ]
+    );
+    let header = ok(&ctx, two).await;
+    assert_contains(&header, "| vertices(p) | edges(p) | path_length(p) | name ");
+
+    // The same walks as the search of `{2,2}` finds them.
+    let searched = rows(
+        &ctx,
+        "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 0)-[e:knows]->{2,2}(c)
+           COLUMNS (vertices(p), edges(p), path_length(p), c.name)) ORDER BY 1",
+    )
+    .await;
+    assert_eq!(rows(&ctx, two).await, searched);
+
+    // Read without the edges, from every node, in a condition, and under
+    // a name of the query's.
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person)-[:knows]->(b)-[:knows]->(c)-[:knows]->(d)
+               WHERE path_length(p) = 3 AND vertices(p)[1] = 4
+               COLUMNS (vertices(p) AS nodes, path_length(p) + 1 AS n)) ORDER BY 1"
+        )
+        .await,
+        ["[4, 3, 0, 1]|4", "[4, 3, 0, 2]|4", "[4, 3, 0, 3]|4"]
+    );
+
+    // Two edge tables, to a node of another vertex table: each edge's row
+    // is its row in its own table.
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (pg
+               MATCH p = (a:person WHERE a.id = 4)-[:knows]->(b:person)-[:studyat]->(s:school)
+               COLUMNS (vertices(p), edges(p), s.name))"
+        )
+        .await,
+        ["[4, 3, 1]|[7, 3]|UVA"]
+    );
+
+    // Undirected edges, and a second path beside it.
+    let count = |columns: &str, path: &str| {
+        format!(
+            "SELECT count(*) FROM GRAPH_TABLE (pg
+               MATCH {path}(a:person WHERE a.id = 4)-[:knows]-(b)-[:knows]-(c), (c)-[:knows]->(d)
+               COLUMNS ({columns}))"
+        )
+    };
+    assert_eq!(
+        rows(&ctx, &count("vertices(p), edges(p)", "p = ")).await,
+        rows(&ctx, &count("a.id", "")).await
+    );
+
+    for (sql, expected) in [
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (element_id(p)))",
+            "element_id(p) of a path of several edges is not supported yet; use vertices(p) and edges(p)",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH b = (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
+            "'b' names a path and another variable",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
+            "must be one edge between two nodes for now",
+        ),
+    ] {
+        assert_contains(&err(&ctx, sql).await, expected);
+    }
 }

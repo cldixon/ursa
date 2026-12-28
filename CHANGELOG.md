@@ -21,12 +21,26 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   of any type; `skip => 2` leaves out the lines before the data, a title or a
   note, and a header is then the line after them. `skip` does not read
   compressed files yet, and says so.
+- **A path variable over several edges** (URSA-34): `MATCH p =
+  (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`, when
+  each edge is a single edge. `vertices(p)` is the nodes' keys and `edges(p)`
+  each edge's row in its own table, as a searched path numbers them. A path
+  with a quantified edge, a selector or a path mode is still one edge between
+  two nodes, and `element_id(p)` of a path of several edges is refused.
 - **`MATCHNUM()` in `GRAPH_TABLE`'s `COLUMNS`** (SQL/PGQ feature G803, part of
   URSA-144), as DuckPGQ has it: `COLUMNS (MATCHNUM() AS n, a.id)` numbers the
   matches of the pattern from 1, as a `BIGINT`, whatever the pattern is:
   joined edges, an undirected edge, a path search, or a variable that can be a
   row of several tables. It is a column of its own; the query around
   `GRAPH_TABLE` computes with the number or filters on it.
+
+- **`element_id(e)` of an edge in a plain pattern** (SQL/PGQ feature G100, the
+  rest of URSA-144): `MATCH (a)-[e]->(b) COLUMNS (element_id(e))` is the edge's
+  row in its table, from 0, the number `edges(p)` lists for a searched path.
+  It was refused unless the path had a variable. It works in `COLUMNS` and in
+  `WHERE`, for several edges of a pattern and for an undirected edge. The
+  edge's table is then read on one thread, in its own order, so that the
+  numbers are the graph index's.
 
 ### Changed
 
@@ -52,6 +66,17 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   kernels are now compiled for speed and not for size: a graph of a million
   edges is laid out in 6.0 s where it took 7.5 (Chromium, 4 cores), to the
   same positions, for 25 KB more to download.
+
+### Fixed
+
+- **A chain of joins over whole tables is no longer built on one core**
+  (URSA-231). DataFusion estimated the rows of `person JOIN message ON
+  message.creator_id = person.id` at the rows of `person`, and the join above
+  then collected millions of rows into a single hash table. It showed in a
+  database with a stored graph index: the seventh LDBC interactive query at
+  scale factor 1 took 7.5 s there and 1 s without the index, and now takes
+  0.7 s. Of the use case's 29 queries none is slower, and their total goes
+  from 40.6 s to 29.3 s.
 
 ## [0.18.0] — 2026-12-27
 

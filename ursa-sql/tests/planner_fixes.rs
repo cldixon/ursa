@@ -547,6 +547,53 @@ async fn a_cross_join_stays_as_written_when_join_reordering_is_off() {
     );
 }
 
+// ---- A join that collects a build side of millions of rows (URSA-231) -------
+
+#[tokio::test]
+async fn a_join_of_a_whole_table_is_not_collected_as_if_it_were_small() {
+    let ctx = ursa_engine::new_session();
+    rows(
+        &ctx,
+        "SET datafusion.explain.format = 'indent';
+         SET datafusion.execution.target_partitions = 4;
+         CREATE TABLE person AS SELECT value AS id FROM generate_series(1, 1000);
+         CREATE TABLE message AS
+           SELECT value AS id, value % 1000 + 1 AS creator_id FROM generate_series(1, 300000);
+         CREATE TABLE likes AS
+           SELECT value % 300000 + 1 AS message_id, value % 1000 + 1 AS person_id
+           FROM generate_series(1, 400000);",
+    )
+    .await;
+    // Every message has its person: the first join gives 300,000 rows, not
+    // the 1,000 it is estimated at, and the join above does not build them
+    // into one hash table.
+    let chain = "FROM person p JOIN message m ON m.creator_id = p.id
+                 JOIN likes l ON l.message_id = m.id
+                 JOIN person q ON q.id = l.person_id";
+    let sql = format!("SELECT count(*), sum(p.id + q.id) {chain}");
+    assert_eq!(rows(&ctx, &sql).await, ["400000 400400000"]);
+    let plan = rows(&ctx, &format!("EXPLAIN {sql}")).await.join("\n");
+    for (at, _) in plan.match_indices("mode=CollectLeft") {
+        // What a collected join builds is a table, not a join.
+        let build = plan[at..].lines().nth(1).unwrap_or_default();
+        assert!(build.contains("DataSourceExec"), "{plan}");
+    }
+    assert!(plan.contains("mode=Partitioned"), "{plan}");
+
+    // With one person asked for, the join to the messages is small and stays
+    // collected.
+    let sql = format!("SELECT count(*) {chain} WHERE p.id = 7");
+    assert_eq!(rows(&ctx, &sql).await, ["400"]);
+    let plan = rows(&ctx, &format!("EXPLAIN {sql}")).await.join("\n");
+    let small = "mode=CollectLeft, join_type=Inner, on=[(id@0, creator_id@1)]";
+    assert!(plan.contains(small), "{plan}");
+
+    // Without join reordering the plan is DataFusion's.
+    rows(&ctx, "SET datafusion.optimizer.join_reordering = false").await;
+    let sql = format!("SELECT count(*) {chain}");
+    assert_eq!(rows(&ctx, &sql).await, ["400000"]);
+}
+
 // ---- A filter above a total (URSA-170) -------------------------------------
 
 #[tokio::test]
