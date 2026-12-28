@@ -1368,7 +1368,7 @@ local_efficiency,algorithm,3,\"\"
 coloring,algorithm,4,\"\"
 independent_set,algorithm,4,\"\"
 fastrp,algorithm,9,out in both
-layout_fa2,layout,12,\"\"
+layout_fa2,layout,13,\"\"
 layout_fr,layout,7,\"\"
 neighbors_agg,aggregation,7,out in both
 density,statistic,4,out in both

@@ -49,7 +49,11 @@
 //! [`Fa2State`]: ursa_core::algo::Fa2State
 
 pub mod budget;
+pub mod communities;
 pub mod cut;
+pub mod field;
+#[cfg(feature = "render")]
+pub mod field_render;
 pub mod ghost;
 pub mod highlight;
 pub mod interact;

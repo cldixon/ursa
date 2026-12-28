@@ -1793,7 +1793,7 @@ After a query, write it in parentheses, so that GROUP BY is not the query's own:
   .graph (SELECT * FROM louvain(g)) GROUP BY louvain
 
 A graph too large to lay out while you wait is laid out once and drawn from that:
-  COPY (SELECT * FROM layout_fa2(g)) TO 'pos.parquet';
+  COPY (SELECT * FROM layout_fa2(g, compact => true)) TO 'pos.parquet';
   .graph g POSITIONS (SELECT * FROM 'pos.parquet')
 The view draws at most ursa.graph_max_edges edges (SET ursa.graph_max_edges = 8000000).
 ";

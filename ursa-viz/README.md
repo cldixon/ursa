@@ -122,6 +122,60 @@ edges in `tests/model_scale.rs`.
 - **Highlights** are a second layer (below): flags in a buffer of their own,
   and the highlighted edges as instanced quads over the line list.
 
+## A field of dots
+
+Past a few thousand edges a drawing of lines is a blot: every pixel of its
+middle is crossed by tens or hundreds of them, and one more changes nothing.
+With `setField(true)` the edges that crowd are drawn as a **field of dots**
+instead, a halftone on a regular lattice: a dot is as large as the edges
+through its cell are many (on a log scale), and its colour is the mean of
+those edges' nodes'. The structure of a dense graph is then in the picture:
+where it is thick, which way it runs, and which community it is
+(`field.rs`, `field_render.rs`).
+
+- **When.** By how many edges cross a cell of the lattice on average, over
+  the drawing's extent (`field::density`): lines up to 5, dots from 14, and
+  between them the lines fade as the dots come in. So a small graph is lines
+  as ever, a large one is dots, and zooming in goes from the one to the
+  other. `fieldShown` says how far, 0 to 1.
+- **How.** The edges are counted, not drawn: each is a line added into a
+  small half-float texture, two texels to a cell each way, in runs of 16,384
+  that are added up (a half float holds no more). A second pass makes each
+  cell's size and colour, and a third draws the dots over the whole canvas at
+  once. The texture is some 70 times smaller than the canvas, so an edge
+  costs a seventieth of the pixels of a line.
+- **Still while it moves.** The lattice is fixed to the drawing, not to the
+  screen: a pan carries the dots, a zoom grows them from 4.5 to 9 CSS pixels
+  and then splits each into four. And the count is kept: a frame of a pan or
+  a zoom moves the dots it has (as [refinement](#refinement-at-rest) moves
+  its texture), counts nothing, and is not one the
+  [frame budget](#the-frame-budget) learns from.
+- **Landmarks.** Under dots the ordinary nodes are not drawn; the largest in
+  view are, at most 110 and no two within 13 CSS pixels, in the theme's `ink`
+  with a ring of the background. Every node is still there to be picked,
+  hovered and named, and highlights, selections and pins are drawn over the
+  field as they are over lines.
+- **Where it runs.** WebGPU, and WebGL2 where a half-float texture can be
+  drawn into and blended; `setField` returns whether it is on, and lines are
+  drawn where it is not. The textures hold 4.6 MB at 1200 by 760.
+
+Two more things make a layout a drawing. Both are the layout worker's:
+
+- **`Layout.setCompact(true)`** draws in what lies far out
+  (`ursa-core`'s `compact_layout`). ForceAtlas2 puts a few loosely tied nodes
+  many times as far out as the rest, and a camera that shows them all shows
+  the rest in a corner. Past the radius that holds 70% of the mass a node's
+  distance `(1 + u) kept` becomes `(1 + u / (1 + u / 1.4)) kept`, so nothing
+  is drawn past 2.4 times that radius, its direction the same and the order
+  of distances too. The layout itself runs as ever,
+  and `layout_fa2(g, compact => true)` gives the same positions in SQL. Under
+  200 nodes nothing moves.
+- **`Layout.communities(8)`** gives each node's community for `colorBy`:
+  Louvain's, on the layout's own adjacency, the eight largest numbered by
+  size and the rest 8 ("other"); `undefined` below a modularity of 0.3, where
+  the graph does not fall into any, and where those eight hold less than half
+  of the edges' ends: colours would say nothing.
+
 ## The frame budget
 
 A frame has 16 ms. A million edges cost an integrated GPU more than that,
@@ -961,13 +1015,14 @@ tests) the wasm has `resultFromEdges` and a small `DeltaBuilder`.
 
 ## Colours
 
-`setTheme({background, edge, node, palette, highlight, selection, pin, agent, ghost})`
+`setTheme({background, edge, node, palette, highlight, selection, pin, agent, ghost, ink})`
 takes CSS hex colours, each optional: the background, the edges' ink (their
 opacity is `edgeAlpha` times its alpha), the nodes' colour when not coloured
 by category, the categories' colours (`colorBy(categories)` gives category
 `c` the colour `palette[c % palette.length]`), and the highlight layer's:
 `highlight` for highlighted edges, halos and a route's ends, `selection` for
-the rings of selected and hovered nodes, `pin` for the pins' rings;
+the rings of selected and hovered nodes, `pin` for the pins' rings, `ink`
+for the landmarks over a [field of dots](#a-field-of-dots);
 `agent` for another client's dashed rings and `ghost` for a preview's ghosts
 ([paired mode](#paired-mode-another-clients-selection-and-a-proposals-ghosts)).
 The built-in themes' five are at least 3:1 against their background (light:

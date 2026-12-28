@@ -366,7 +366,7 @@ export function createPane({ container, engine, commands, status: report, focus 
     return result({
       out:
         (detail
-          ? "A large graph is drawn in full detail, every node and edge (.graph detail off aggregates it again)."
+          ? "A large graph is drawn in full detail, every node and edge (.graph detail off aggregates it: a disc for each group of nodes)."
           : "A large graph is drawn aggregated once it is laid out: a disc for each group of nodes, opened as the view zooms in (.graph detail on draws every node and edge).") +
         small +
         "\r\n",

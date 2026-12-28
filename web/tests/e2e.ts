@@ -2258,7 +2258,7 @@ for (const scheme of ["dark"] as const) {
     const lf = graph.levelFrames;
     check(lf.count > 5 && lf.p95 <= 100 && times.graphDrawn > times.firstDraw, "a big graph: the coarse levels' frames come 50 ms apart at most, before the graph itself is drawn", `${JSON.stringify(lf)}; first frame at ${Math.round(times.firstDraw)} ms, the graph itself at ${Math.round(times.graphDrawn)} ms`);
   }
-  // #498: the aggregated view. Laid out, the million edges are drawn as a
+  // #498: the aggregated view, asked for: the million edges are drawn as a
   // cut through the layout's hierarchy: at the fitted zoom at most 20,000
   // discs and 100,000 merged edges, which the status line says first, the
   // groups together holding every node, the largest labelled with their
@@ -2275,13 +2275,25 @@ for (const scheme of ["dark"] as const) {
         .waitForFunction((want) => { const g = (window as any).ursaShell.graph(); return g && !g.cuts.waiting && (g.cut !== null) === want; }, want, { timeout: 30_000, polling: 50 })
         .then(() => true, () => false);
     const statusNow = async () => (await r.locator("#graph-status").textContent()) ?? "";
+    // Laid out, it is drawn whole, as a field of dots with its largest nodes
+    // over it; `.graph detail off` asks for the groups.
+    const whole = await graphInfo(r);
+    check(
+      whole.cut === null && !whole.cuts.on && whole.field.on && whole.field.shown === 1 && whole.field.landmarks > 20 && !(await statusNow()).includes("aggregated"),
+      "a big graph, laid out, is drawn whole as a field of dots",
+      JSON.stringify({ field: whole.field, cuts: whole.cuts }),
+    );
+    // R-MAT has no communities, and is not coloured as if it had.
+    check(!whole.field.communities && ((await r.locator("#graph-legend").textContent()) ?? "").trim() === "", "a graph that does not fall into communities keeps one colour");
+    await r.click("#terminal");
+    await type(".graph detail off", r);
     const drawn = await cutDrawn();
     const g = await graphInfo(r);
     const status = await statusNow();
     const said = status.match(/^aggregated: ([\d,]+) groups of 46,318 nodes · 1,000,000 edges · /);
     check(
       drawn && g.cut && g.cut.groups <= 20_000 && g.cut.groups > 20 && g.cut.edges <= 100_000 && g.cut.edges > 0 && g.cut.totalEdges >= g.cut.edges && g.coarse === null,
-      "a big graph, laid out, is drawn aggregated: at most 20,000 discs and 100,000 merged edges at the fitted zoom",
+      "a big graph, asked for aggregated: at most 20,000 discs and 100,000 merged edges at the fitted zoom",
       JSON.stringify(g.cut),
     );
     check(g.cut?.nodes === 46_318 && said && Number(said[1].replace(/,/g, "")) === g.cut.groups, "a big graph: the groups hold every node, and the status says aggregated: G groups of N nodes", status);
@@ -2419,7 +2431,10 @@ for (const scheme of ["dark"] as const) {
           const began = performance.now();
           const step = () => {
             const t = performance.now() - began;
-            if (t >= 2_000) return done((window as any).ursaShell.graph().frame);
+            if (t >= 2_000) {
+              const { frame, field } = (window as any).ursaShell.graph();
+              return done({ ...frame, landmarks: field.landmarks, dots: field.shown });
+            }
             canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: t < 1_000 ? -30 : 30, clientX: x, clientY: y, bubbles: true, cancelable: true }));
             requestAnimationFrame(step);
           };
@@ -2434,8 +2449,8 @@ for (const scheme of ["dark"] as const) {
       JSON.stringify(before.frame),
     );
     check(
-      zoomed.interval.count >= 20 && zoomed.interval.p95 <= 100 && moving.partial && moving.k >= 256 && moving.k < 1_000_000 && moving.nodes >= 64 && moving.frames >= 20 && moving.p95 > 0,
-      "a big graph: a wheel zoom is drawn in frames at most 50 ms apart (p95; 100 allowed), each a prefix of the edges",
+      zoomed.interval.count >= 20 && zoomed.interval.p95 <= 100 && moving.partial && moving.k >= 256 && moving.k < 1_000_000 && moving.dots === 1 && moving.landmarks >= 10 && moving.frames >= 20 && moving.p95 > 0,
+      "a big graph: a wheel zoom is drawn in frames at most 50 ms apart (p95; 100 allowed), each a prefix of the edges, as dots under its largest nodes",
       `intervals ${JSON.stringify(zoomed.interval)}; ${JSON.stringify(moving)}`,
     );
     const rested = await r
@@ -2634,24 +2649,16 @@ for (const scheme of ["dark"] as const) {
   await type("SHOW ursa.graph_max_edges;", s);
   check(lastTable(await after("SHOW ursa.graph_max_edges;", s)).rows[0]?.[1] === "5000000", "the edge cap is ursa.graph_max_edges, 5,000,000 on a desktop", await after("SHOW ursa.graph_max_edges;", s));
 
-  // The live layout, to its end: each node's place by its key, centred on
-  // the origin as layout_fa2 centres what it returns (in f32, in node
-  // order: ursa-core's `center`), and the frame's inked pixels.
+  // The live layout, to its end: each node's place by its key, and the
+  // frame's inked pixels.
   await type(".graph rmat", s);
   await graphSettled(s);
   await s.evaluate(() => {
     const w = window as any;
     const g = w.ursaShell.graphPlacement();
     const n = g.ids.length;
-    const f = Math.fround;
-    let [sx, sy] = [0, 0];
-    for (let i = 0; i < n; i++) {
-      sx = f(sx + g.xy[i]);
-      sy = f(sy + g.xy[n + i]);
-    }
-    const [mx, my] = [f(sx / f(n)), f(sy / f(n))];
     w.__live = new Map();
-    for (let i = 0; i < n; i++) w.__live.set(g.ids[i], [f(g.xy[i] - mx), f(g.xy[n + i] - my)]);
+    for (let i = 0; i < n; i++) w.__live.set(g.ids[i], [g.xy[i], g.xy[n + i]]);
   });
   // Laid out, rmat is drawn aggregated (#498), and saved positions have no
   // hierarchy to aggregate: compare the frames in full detail.
@@ -2659,7 +2666,7 @@ for (const scheme of ["dark"] as const) {
   await s.waitForFunction(() => { const g = (window as any).ursaShell.graph(); return g && g.cut === null && !g.cuts.waiting; }, null, { timeout: 30_000, polling: 50 });
   const inkLive = await s.evaluate(() => (window as any).ursaShell.graphInked());
 
-  await type("CREATE TABLE pos AS SELECT * FROM layout_fa2(rmat);", s);
+  await type("CREATE TABLE pos AS SELECT * FROM layout_fa2(rmat, compact => true);", s);
   await s.evaluate(() => {
     const w = window as any;
     const el = document.getElementById("graph-status")!;
@@ -2697,7 +2704,11 @@ for (const scheme of ["dark"] as const) {
   });
   check(same.nodes === 46_318 && same.same === same.nodes && same.live === same.nodes, "saved positions: layout_fa2's positions are the live layout's end state, node for node, to the bit", JSON.stringify(same));
   const inkSaved = await s.evaluate(() => (window as any).ursaShell.graphInked());
-  check(inkLive.inked > 10_000 && JSON.stringify(inkSaved) === JSON.stringify(inkLive), "saved positions: the frame read back is the live layout's, pixel count for pixel count", `${JSON.stringify(inkLive)} | ${JSON.stringify(inkSaved)}`);
+  // The dots add their edges up in half floats, in the edges' order, which
+  // is another with no hierarchy: a few pixels at the dots' rims differ.
+  const but = (ink: any) => JSON.stringify({ ...ink, inked: 0 });
+  const apart = Math.abs(inkSaved.inked - inkLive.inked);
+  check(inkLive.inked > 10_000 && apart <= inkLive.inked / 1000 && but(inkSaved) === but(inkLive), "saved positions: the frame read back is the live layout's, to a pixel in a thousand", `${JSON.stringify(inkLive)} | ${JSON.stringify(inkSaved)}`);
   await type(".graph detail off", s);
   // The edges' order still comes (by degree: there is no hierarchy), and a
   // frame with every edge.
@@ -2725,8 +2736,8 @@ for (const scheme of ["dark"] as const) {
 
   // The positions as a file (#517): COPY writes it in the session, and the
   // drawing from it is the drawing from the table.
-  await type("COPY (SELECT * FROM layout_fa2(rmat)) TO 'pos.parquet';", s);
-  const wrote = lastTable(await after("COPY (SELECT * FROM layout_fa2(rmat))", s)).rows[0]?.[0];
+  await type("COPY (SELECT * FROM layout_fa2(rmat, compact => true)) TO 'pos.parquet';", s);
+  const wrote = lastTable(await after("COPY (SELECT * FROM layout_fa2(rmat, compact => true))", s)).rows[0]?.[0];
   await type(".graph rmat POSITIONS (SELECT * FROM 'pos.parquet')", s);
   await graphSettled(s);
   const fromFile = await s.evaluate(() => {
@@ -2777,11 +2788,11 @@ for (const scheme of ["dark"] as const) {
   const offered: string[] = await s.evaluate(() => (window as any).__timed);
   const told = (await after(".graph big", s)).replace(/\n/g, "");
   check(
-    offered.some((t) => / · Laying out · .* · the fine level takes about a minute; saved positions draw at once: COPY \(SELECT \* FROM layout_fa2\(g\)\) TO 'pos\.parquet'$/.test(t)) && (await status()).endsWith(" · Done"),
+    offered.some((t) => / · Laying out · .* · the fine level takes about a minute; saved positions draw at once: COPY \(SELECT \* FROM layout_fa2\(g, compact => true\)\) TO 'pos\.parquet'$/.test(t)) && (await status()).endsWith(" · Done"),
     "over two million edges: the status line offers saved positions while the layout runs",
     offered.find((t) => t.includes("Laying out")) ?? (await status()),
   );
-  const [copyAt, tableAt] = [told.indexOf("COPY (SELECT * FROM layout_fa2(g)) TO 'pos.parquet';"), told.indexOf("CREATE TABLE pos AS SELECT * FROM layout_fa2(g);")];
+  const [copyAt, tableAt] = [told.indexOf("COPY (SELECT * FROM layout_fa2(g, compact => true)) TO 'pos.parquet';"), told.indexOf("CREATE TABLE pos AS SELECT * FROM layout_fa2(g, compact => true);")];
   check(copyAt >= 0 && told.includes(".graph g POSITIONS (SELECT * FROM 'pos.parquet')") && tableAt > copyAt && told.includes(".graph g POSITIONS (SELECT * FROM pos)"), "over two million edges: the terminal says how to save the positions, COPY first", told);
   await sctx.close();
 }

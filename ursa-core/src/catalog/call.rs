@@ -301,6 +301,8 @@ pub enum Call {
         /// `None` is the mode's default: 1.0 coarse to fine, 0.5 flat.
         theta: Option<f64>,
         jitter_tolerance: f64,
+        /// What lies far out drawn in ([`crate::algo::compact_layout`]).
+        compact: bool,
         seed: Option<u64>,
     },
     LayoutFr {
@@ -655,6 +657,7 @@ impl Call {
                 Value::Bool(*strong_gravity)
             }
             (Call::LayoutFa2 { lin_log, .. }, "lin_log") => Value::Bool(*lin_log),
+            (Call::LayoutFa2 { compact, .. }, "compact") => Value::Bool(*compact),
             (Call::LayoutFa2 { theta, .. }, "theta") => opt_f64(*theta),
             (
                 Call::LayoutFa2 {

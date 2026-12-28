@@ -788,7 +788,7 @@ impl Held {
 
 /// Recentre on the origin, so a layout's position in space is not an accident of
 /// where it happened to drift.
-pub(crate) fn center(x: &mut [f32], y: &mut [f32]) {
+pub fn center(x: &mut [f32], y: &mut [f32]) {
     let n = x.len() as f32;
     if n == 0.0 {
         return;

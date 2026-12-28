@@ -121,9 +121,11 @@ impl Cells {
 
 /// The tier of the nodes the last step added ([`tier`]).
 const NEW: u8 = 2;
+/// And of a node with nothing to say but its size.
+pub(crate) const PLAIN: u8 = 4;
 
 /// How early a node of these flags is placed, `fresh` if it is new.
-fn tier(flags: u8, fresh: bool) -> u8 {
+pub(crate) fn tier(flags: u8, fresh: bool) -> u8 {
     const ABOUT: u8 = flag::HIGHLIGHTED | flag::SEED | flag::OTHER | flag::PINNED;
     if flags & flag::HOVERED != 0 {
         0
@@ -134,7 +136,7 @@ fn tier(flags: u8, fresh: bool) -> u8 {
     } else if flags & ABOUT != 0 {
         3
     } else {
-        4
+        PLAIN
     }
 }
 

@@ -42,11 +42,16 @@
 // show() hands the worker the graph before it builds the view, so the
 // layout's hierarchy is built while the page sets up its canvas; and nothing
 // is drawn until the layout's first positions, not a random cloud first.
-// A large graph, once laid out, is drawn aggregated (#498, graph-cut.js): a
-// cut through its layout's hierarchy, a disc for each group of nodes, made
-// by the layout worker for the camera whenever it comes to rest. Zooming
-// in opens the groups in view, down to the graph itself. `a` (and
-// `.graph detail on|off`: detail(), below) forces full detail.
+// Where edges crowd they are drawn as a field of dots (GraphView.setField),
+// each dot as large as the edges through it are many, with the largest nodes
+// standing over it; zoomed in to where they are few, as lines. The colours
+// are COLOR BY's, or else the graph's communities (graph-communities.js).
+// `a` (and `.graph detail off`: detail(), below) draws a large graph, once
+// laid out, aggregated instead (#498, graph-cut.js): a cut through its
+// layout's hierarchy, a disc for each group of nodes, made by the layout
+// worker for the camera whenever it comes to rest. Zooming in opens the
+// groups in view, down to the graph itself. It is drawn so from the start
+// where the device cannot draw the field.
 //
 // A large graph's first drawing is the coarsest level of its layout's
 // hierarchy, a few dozen discs, and then each level the layout comes to
@@ -100,6 +105,7 @@ import { MAX_LISTED, createList, menuItems, openKeys, openMenu } from "./graph-m
 import { exactMatches } from "./graph-search.js";
 import { readResult } from "./ugr.js";
 
+import { COMMUNITY, coloursOf, worthColouring } from "./graph-communities.js";
 import * as timings from "./graph-timings.js";
 
 let viz = null;
@@ -185,6 +191,8 @@ export function theme() {
     highlight: token("highlight"),
     selection: token("selection"),
     pin: token("pin"),
+    // The largest nodes, standing over a field of dots.
+    ink: token("ink") || (dark(token("bg")) ? "#F5F3FF" : "#120E1F"),
     // Paired mode's: the agent's selection (dashed rings) and a proposal's
     // ghosts. A page without the tokens gets these, for its theme.
     agent: token("agent") || (dark(token("bg")) ? "#34D6A6" : "#0E7A5C"),
@@ -349,11 +357,11 @@ export const SLOW_LAYOUT_EDGES = 2_000_000;
 export function positionsHint(edges, graph) {
   if (edges <= SLOW_LAYOUT_EDGES) return null;
   const g = graph ?? "g";
-  const copy = `COPY (SELECT * FROM layout_fa2(${g})) TO 'pos.parquet'`;
+  const copy = `COPY (SELECT * FROM layout_fa2(${g}, compact => true)) TO 'pos.parquet'`;
   return {
     status: `the fine level takes about a minute; saved positions draw at once: ${copy}`,
     copy: `${copy};`,
-    here: [`CREATE TABLE pos AS SELECT * FROM layout_fa2(${g});`, `.graph ${g} POSITIONS (SELECT * FROM pos)`],
+    here: [`CREATE TABLE pos AS SELECT * FROM layout_fa2(${g}, compact => true);`, `.graph ${g} POSITIONS (SELECT * FROM pos)`],
     draw: `.graph ${g} POSITIONS (SELECT * FROM 'pos.parquet')`,
   };
 }
@@ -408,7 +416,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   {
     // graph.layout, {kind: "rings" | "layers", level}, asks for a fixed layout
     // (graph-worker.js): each node's distance or layer in `level`.
-    const start = { type: "start", n: graph.n, module: url, layout: graph.layout };
+    const start = { type: "start", n: graph.n, module: url, layout: graph.layout, communities: worthColouring(graph) };
     if (graph.grouped) {
       // A grouped drawing (#499): the groups are laid out, by the edges
       // between them. A member is placed in its group's disc.
@@ -452,6 +460,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   canvas.tabIndex = 0;
   canvas.setAttribute("role", "application");
   canvas.setAttribute("aria-roledescription", "graph");
+  // Whether the view draws crowded edges as dots, once there is a view.
+  let dots = false;
   const describeCanvas = (nodes, edges) => {
     const styled = [graph.sizeBy && `sized by ${graph.sizeBy}`, graph.colorBy && `coloured by ${graph.colorBy}`, graph.weightBy && `edges as wide as their ${graph.weightBy}`].filter(Boolean).join(" and ");
     canvas.setAttribute(
@@ -463,7 +473,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
           ? "Double-click or double tap a node, or press Enter with nodes selected, to add its neighbours. Slash finds nodes, F fits the selection. " +
             "Drag a node to move it and pin it there. Right-click, or press the menu key, for what can be done with the selection; question mark lists the keys. "
           : "Alt and an arrow select the nearest node that way, and the square brackets go through its neighbours. F fits the selection. ") +
-        "A large graph is drawn as groups of nodes once it is laid out, which open as the view zooms in: click a group to select its nodes, and press A for every node and edge." +
+        (dots
+          ? "Where edges crowd they are drawn as dots, larger where more of them cross; zoom in to see each. Press A to draw a large graph as groups of nodes, and again for every node and edge."
+          : "A large graph is drawn as groups of nodes once it is laid out, which open as the view zooms in: click a group to select its nodes, and press A for every node and edge.") +
         (graph.grouped ? ` This one is drawn as its groups, ${groupedText(graph.grouped.by, graph.grouped.groups)}: double-click a group, or press Enter with it selected, to open it where it is, and again to close it.` : ""),
     );
   };
@@ -506,6 +518,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   }
   view.setTheme(theme());
   view.setPixelRatio(dpr);
+  // Where the edges crowd they are a field of dots, each as large as the
+  // edges through it are many. (A grouped drawing's edges are few, and each
+  // stands for many.)
+  dots = !graph.grouped && view.setField(true);
+  describeCanvas(graph.n, graph.src.length);
   // The nodes' sizes and colours are this page's, not the view's own reading
   // of the result: SIZE BY's values, or else degree, so hubs read as hubs
   // (radius in CSS pixels), and COLOR BY's eight categories, then "other".
@@ -580,7 +597,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // next one, asked for when the camera has rested; the camera of the
     // last frame; and the labels of the groups on the canvas.
     // (A grouped drawing is its own aggregation: no cut is asked for.)
-    cuts: createCuts({ nodes: graph.n, edges: graph.src.length, detail: fullDetail, separation: SEPARATION * dpr, ...(graph.grouped ? { from: Infinity } : {}) }),
+    cuts: createCuts({ nodes: graph.n, edges: graph.src.length, detail: fullDetail ?? dots, separation: SEPARATION * dpr, ...(graph.grouped ? { from: Infinity } : {}) }),
     // A grouped drawing (#499, graph-groups.js): where the layout has the
     // groups (x for each, then y), and the radius each open group's disc
     // has, in the layout's units: what it had when the group opened.
@@ -613,6 +630,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     deltas: 0,
     // The page's own sizes and colours, over the result's (mark), or null.
     marks: null,
+    // Whether the edges are drawn as a field of dots where they crowd.
+    dots,
+    // Each node's community, as the layout worker found them, or null.
+    communities: null,
     // For each node, how many of its edges in the property graph lead to
     // something not shown (the engine's count: setNotShown), or null.
     notShown: null,
@@ -1085,6 +1106,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // The edges' drawing order (#495) is of the edges the layout started
     // with, whatever was added since.
     if (data.type === "order") return orderEdges(data);
+    // So are the communities: nodes added since take a neighbour's.
+    if (data.type === "communities") return colourBy(data.of);
     // Of a graph before the last delta: not what is drawn now.
     if (data.type !== "error" && (data.epoch ?? 0) !== state.epoch) return;
     if (data.type === "cut") return applyCut(data);
@@ -1142,6 +1165,22 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     } else if (data.type === "error") {
       fail(`the layout stopped: ${data.message}`);
     }
+  };
+  // The communities the layout worker found, coloured where the drawing has
+  // no colours of its own.
+  const coloured = (graph) => (state.communities ? coloursOf(graph, state.communities, degreesOf(graph)) : graph);
+  const colourBy = (of) => {
+    if (!of) return;
+    // Not while a snapshot reads the view (inked): the view is borrowed.
+    if (state.paused) return void setTimeout(() => current === state && colourBy(of), 50);
+    state.communities = of;
+    if (graph.color) return;
+    graph = coloured(graph);
+    style(state.degree);
+    renderLegend(legend, graph);
+    describeCanvas(state.nodes, state.edges);
+    showTip();
+    redraw(false);
   };
   // A grouped drawing (#499). Its scene: a disc for each group and a
   // point for each member of an open one (graph-groups.js), drawn in place
@@ -2358,7 +2397,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     trimSaved();
 
     // What is drawn now, as this module reads it: from the view's result.
-    graph = dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), state.marks);
+    graph = coloured(dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), state.marks));
     state.graph = graph;
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
@@ -2620,7 +2659,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   // them, and nothing else of it changed.
   state.mark = (marks) => {
     state.marks = marks;
-    graph = dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), marks);
+    graph = coloured(dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), marks));
     state.graph = graph;
     state.ids = graph.ids;
     plain = null;
@@ -2884,7 +2923,7 @@ function renderLegend(legend, graph) {
       list.append(li);
     }
     parts.push(list);
-  } else if (graph.color) {
+  } else if (graph.color && !graph.colorFound) {
     const head = el("span", "color-head");
     head.append("colour: ", el("span", "key", graph.colorBy));
     parts.push(head);
@@ -2977,14 +3016,16 @@ export function called(i) {
   return calledOf({ key: String(current.ids.get(i)), name: current.graph.nameOf(i) });
 }
 
-// Whether full detail is forced (`a`, `.graph detail on`): kept from one
-// drawing to the next.
-let fullDetail = false;
+// Whether a large graph is drawn in full detail (`a`, `.graph detail on`) or
+// aggregated (`off`): kept from one drawing to the next. Until the user says,
+// null: in full where the edges can be drawn as a field of dots, which a
+// million of them are read in, and aggregated where they are lines.
+let fullDetail = null;
 
 /**
  * Force full detail (`true`), or let a large graph be drawn aggregated
  * again (`false`); with no argument, change nothing (#498). Returns
- * {detail, large, aggregated}: whether full detail is forced now, whether
+ * {detail, large, aggregated}: whether full detail is drawn now, whether
  * what is drawn is large enough to be aggregated (null with nothing
  * drawn), and the cut drawn, {groups, nodes}, or null.
  */
@@ -2994,7 +3035,7 @@ export function detail(on) {
     current?.setDetail?.(fullDetail);
   }
   const shown = current?.cuts.shown ?? null;
-  return { detail: fullDetail, large: current ? current.cuts.large : null, aggregated: shown && { groups: shown.groups, nodes: shown.nodes } };
+  return { detail: fullDetail ?? current?.dots ?? true, large: current ? current.cuts.large : null, aggregated: shown && { groups: shown.groups, nodes: shown.nodes } };
 }
 
 /** Say what an action did, in the live region over the view: shown for a few seconds. */
@@ -3218,16 +3259,23 @@ export function degreeAt(slot) {
 /**
  * What the drawing's sizes and colours mean, for a host that says it itself:
  * {nodes, edges, size, weight, color, colors: [{swatch, label, count}]}, the
- * columns' names or null, and each colour's swatch class (graph-pane.css).
+ * columns' names or null, and each colour's swatch class (graph-pane.css). The
+ * communities the view found and coloured itself are not in it.
  * Null with nothing drawn.
  */
 export function legendOf() {
   if (!current) return null;
   const { graph, nodes, edges } = current;
-  const colors = graph.color ? graph.colorLabels.map((label, i) => ({ swatch: `c${i}`, label, count: graph.colorCounts[i] })) : [];
+  const asked = graph.color && !graph.colorFound;
+  const colors = asked ? graph.colorLabels.map((label, i) => ({ swatch: `c${i}`, label, count: graph.colorCounts[i] })) : [];
   const others = (graph.colorOther ?? 0) + (graph.colorMissing ?? 0);
-  if (graph.color && others) colors.push({ swatch: "other", label: graph.colorOther ? "Other" : "No value", count: others });
-  return { nodes, edges, size: graph.size ? graph.sizeBy : null, weight: graph.weight ? graph.weightBy : null, color: graph.color ? graph.colorBy : null, colors };
+  if (asked && others) colors.push({ swatch: "other", label: graph.colorOther ? "Other" : "No value", count: others });
+  return { nodes, edges, size: graph.size ? graph.sizeBy : null, weight: graph.weight ? graph.weightBy : null, color: asked ? graph.colorBy : null, colors };
+}
+
+function fieldOf(view) {
+  const [edges = 0, landmarks = 0, bytes = 0] = view.fieldInfo();
+  return { edges, landmarks, bytes };
 }
 
 /** For tests: what is drawn. */
@@ -3303,6 +3351,11 @@ export function info() {
     // what the cuts took in the layout worker, in ms, and the labels on
     // the canvas.
     cut: current.view.cutInfo() ?? null,
+    // The field of dots: whether the view draws one, how far the edges are
+    // dots now (0, lines, to 1), the edges counted into it so far, the nodes
+    // over it, what its textures hold, and whether the drawing is coloured
+    // by the communities found.
+    field: { on: current.dots, shown: current.view.fieldShown, ...fieldOf(current.view), communities: current.graph.colorBy === COMMUNITY && current.communities !== null },
     cuts: { on: current.cuts.on, large: current.cuts.large, detail: !current.cuts.wanted, waiting: current.cuts.waiting || current.cutRest !== 0 || current.cutUndrawn, ms: spread(current.cuts.took), last: current.cuts.took.at(-1) ?? null, prepared: current.cuts.prepared },
     // The nodes' names on the canvas (URSA-26), each {node, text, mark, x,
     // y, width, height} in CSS pixels, and the edges' marks (URSA-27): how

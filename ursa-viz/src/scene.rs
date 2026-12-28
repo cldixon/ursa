@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use ursa_core::algo::fa2_seed_positions;
 use ursa_core::algo::{
-    fa2_grow, layout_layers, layout_rings, Fa2Multilevel, Fa2Params, Fa2State, LayersParams,
-    MultilevelParams, RingsParams, WarmParams,
+    center, compact_layout, fa2_grow, layout_layers, layout_rings, Fa2Multilevel, Fa2Params,
+    Fa2State, LayersParams, MultilevelParams, RingsParams, WarmParams,
 };
 use ursa_core::topology::UndirectedCsr;
 
@@ -377,6 +377,8 @@ pub struct LiveLayout {
     /// them.
     hierarchy: Option<crate::cut::Hierarchy>,
     hierarchy_placed: bool,
+    /// Whether the positions are given drawn in ([`LiveLayout::set_compact`]).
+    compact: bool,
 }
 
 #[derive(Debug)]
@@ -512,6 +514,7 @@ impl LiveLayout {
             parents: None,
             hierarchy: None,
             hierarchy_placed: false,
+            compact: false,
         }
     }
 
@@ -534,6 +537,7 @@ impl LiveLayout {
             parents: None,
             hierarchy: None,
             hierarchy_placed: false,
+            compact: false,
         }
     }
 
@@ -576,6 +580,7 @@ impl LiveLayout {
             parents: None,
             hierarchy: None,
             hierarchy_placed: false,
+            compact: false,
         })
     }
 
@@ -643,6 +648,7 @@ impl LiveLayout {
             parents: None,
             hierarchy: None,
             hierarchy_placed: false,
+            compact: false,
         })
     }
 
@@ -708,8 +714,14 @@ impl LiveLayout {
                 // Wherever its level is now, for every node.
                 m.prolong();
                 let (x, y) = m.positions();
+                let (mut x, mut y) = (x.to_vec(), y.to_vec());
+                // From here on the nodes are where they were shown.
+                if std::mem::take(&mut self.compact) {
+                    center(&mut x, &mut y);
+                    compact_layout(&mut x, &mut y, &degree_mass(&self.adjacency));
+                }
                 // The masses are the grown graph's, set below.
-                Fa2State::from_positions(m.params().fa2, x.to_vec(), y.to_vec(), vec![1.0; had])
+                Fa2State::from_positions(m.params().fa2, x, y, vec![1.0; had])
             }
             Engine::Fixed { x, y, .. } => {
                 Fa2State::from_positions(MultilevelParams::default().fa2, x, y, vec![1.0; had])
@@ -883,8 +895,12 @@ impl LiveLayout {
         let Engine::Multilevel(s) = &self.engine else {
             return None;
         };
-        let (x, y) = s.positions();
         let hierarchy = self.hierarchy.as_ref()?;
+        let shown = self.compact_positions();
+        let (x, y) = match &shown {
+            Some((x, y)) => (&x[..], &y[..]),
+            None => s.positions(),
+        };
         Some(hierarchy.cut(&self.adjacency, x, y, params))
     }
 
@@ -896,6 +912,10 @@ impl LiveLayout {
         if !self.has_cut() {
             return false;
         }
+        let shown = match self.hierarchy_placed {
+            true => None,
+            false => self.compact_positions(),
+        };
         let Engine::Multilevel(s) = &self.engine else {
             return false;
         };
@@ -908,7 +928,10 @@ impl LiveLayout {
             return false;
         };
         if !std::mem::replace(&mut self.hierarchy_placed, true) {
-            let (x, y) = s.positions();
+            let (x, y) = match &shown {
+                Some((x, y)) => (&x[..], &y[..]),
+                None => s.positions(),
+            };
             hierarchy.place(adj, x, y);
         }
         true
@@ -1026,6 +1049,50 @@ impl LiveLayout {
             Engine::Multilevel(s) => s.positions(),
             Engine::Fixed { x, y, .. } => (x, y),
         }
+    }
+
+    /// Have [`LiveLayout::compact_positions`] draw in what lies far out
+    /// ([`compact_layout`]): coarse to fine alone, for a drawing. The layout
+    /// itself runs as ever; one that grows does so from the positions that
+    /// were shown.
+    pub fn set_compact(&mut self, on: bool) {
+        self.compact = on && matches!(self.engine, Engine::Multilevel(_));
+        self.hierarchy_placed = false;
+    }
+
+    /// [`LiveLayout::positions`], with what lies far out drawn in; `None`
+    /// if that is off ([`LiveLayout::set_compact`]), when they are shown as
+    /// they are. At the layout's end they are what
+    /// `layout_fa2(g, compact => true)` returns, to the bit.
+    pub fn compact_positions(&self) -> Option<(Vec<f32>, Vec<f32>)> {
+        self.compact.then(|| {
+            let (x, y) = self.positions();
+            let (mut x, mut y) = (x.to_vec(), y.to_vec());
+            center(&mut x, &mut y);
+            compact_layout(&mut x, &mut y, &degree_mass(&self.adjacency));
+            (x, y)
+        })
+    }
+
+    /// [`LiveLayout::compact_positions`], of the level being laid out.
+    pub fn compact_level_positions(&self) -> Option<(Vec<f32>, Vec<f32>)> {
+        let Engine::Multilevel(s) = &self.engine else {
+            return None;
+        };
+        if s.level() == 0 {
+            return self.compact_positions();
+        }
+        self.compact.then(|| {
+            let (x, y) = s.level_positions();
+            let (mut x, mut y) = (x.to_vec(), y.to_vec());
+            compact_layout(&mut x, &mut y, &s.level_mass(&self.adjacency));
+            (x, y)
+        })
+    }
+
+    /// The graph's communities, to colour it by ([`crate::communities::colors`]).
+    pub fn communities(&self, most: usize) -> Option<Vec<u32>> {
+        crate::communities::colors(&self.adjacency, most)
     }
 }
 
@@ -1229,6 +1296,8 @@ pub struct Theme {
     /// A proposal's preview: the nodes and edges a delta would add, and
     /// the marks on those it would take away, all dashed.
     pub ghost: u32,
+    /// The nodes that stand over a field of dots ([`crate::field`]).
+    pub ink: u32,
 }
 
 impl Theme {
@@ -1244,6 +1313,7 @@ impl Theme {
             pin: 0x7a3fc0ff,
             agent: 0x0e7a5cff,
             ghost: 0x3e8f75ff,
+            ink: 0x120e1fff,
         }
     }
 
@@ -1259,6 +1329,7 @@ impl Theme {
             pin: 0xc9a3ffff,
             agent: 0x34d6a6ff,
             ghost: 0x2f6f5cff,
+            ink: 0xf5f3ffff,
         }
     }
 

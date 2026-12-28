@@ -67,6 +67,8 @@ if (dark) {
   document.documentElement.classList.add("dark");
 }
 if (g.community) view.colorBy(g.community);
+// &field=1: the edges as a field of dots where they crowd.
+if (params.get("field") === "1") view.setField(true);
 window.view = view;
 // Path `nodes`, in order, highlighted: UGR's sections, for one path.
 const highlightPath = (nodes) => view.setHighlights(Uint32Array.of(0, nodes.length), Uint32Array.from(nodes));

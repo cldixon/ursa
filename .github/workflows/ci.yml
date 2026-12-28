@@ -293,6 +293,14 @@ jobs:
           WEBGPU: "0"
           ONLY: refine
 
+      # The field of dots on WebGL2: a small graph is lines, a dense one dots,
+      # in slices as at once, and moving it counts no edges.
+      - name: The field of dots in Chromium
+        run: bun ursa-viz/tests/browser/view.ts
+        env:
+          WEBGPU: "0"
+          ONLY: field
+
       # The UGR wire format (#424), Rust to JavaScript: ui/ugr.js reads the
       # fixtures the Rust encoder wrote, bit for bit.
       - name: The UGR reader in JavaScript

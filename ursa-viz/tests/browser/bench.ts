@@ -40,7 +40,8 @@
 // · MODES=multilevel,flat · FRAMES=120 (and FRAME_BUDGET_MS=15000: frames stop
 // after ~15 s, past the first 20) · PICKS=200 · HEADED=1 (a headed
 // window, for a real GPU) · CHROME=/path/to/chrome (else Playwright's
-// Chromium) · NATIVE=0.
+// Chromium) · NATIVE=0 · QUERY=field=1 (more for the demo page's address: the
+// field of dots).
 import { chromium, type Browser } from "playwright";
 import { file, spawnSync } from "bun";
 import { cpus, totalmem, platform, release } from "node:os";
@@ -117,7 +118,7 @@ let gpu: string | null = null;
 
 async function runCase(browser: Browser, backend: string, graph: string, size: string, mode: string) {
   const multilevel = mode === "multilevel";
-  const query = GRAPH_QUERY[graph][size] + (multilevel ? "" : `&multilevel=0&iterations=${FLAT_ITERATIONS[size]}`);
+  const query = GRAPH_QUERY[graph][size] + (multilevel ? "" : `&multilevel=0&iterations=${FLAT_ITERATIONS[size]}`) + (process.env.QUERY ? `&${process.env.QUERY}` : "");
   const page = await browser.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

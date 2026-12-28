@@ -1181,7 +1181,7 @@ neighbors_agg(graph, values => NULL, direction => 'out', attribute => NULL, agg 
 ForceAtlas2 force-directed layout, coarse to fine by default: a coarsened graph first, then each finer level from its shape, in far fewer iterations of the graph itself. Positions are the same bits on any thread count.
 
 ```text
-layout_fa2(graph, multilevel => true, iterations => NULL, k => 1.0, gravity => 1.0, strong_gravity => false, lin_log => false, theta => NULL, jitter_tolerance => 1.0, seed => NULL)
+layout_fa2(graph, multilevel => true, iterations => NULL, k => 1.0, gravity => 1.0, strong_gravity => false, lin_log => false, theta => NULL, jitter_tolerance => 1.0, compact => false, seed => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -1194,6 +1194,7 @@ layout_fa2(graph, multilevel => true, iterations => NULL, k => 1.0, gravity => 1
 | `lin_log` | boolean | `false` | – | LinLog attraction, ln(1 + d), for more distinct clusters; the same on one machine, not bit-identical across platforms. |
 | `theta` | number or NULL | `NULL` | – | Barnes-Hut opening angle, smaller more exact and slower; null is 1.0 coarse to fine, 0.5 flat. Must be at least 0. |
 | `jitter_tolerance` | number | `1.0` | – | Swinging tolerated before the step size is cut; larger converges faster and shakes more. Must be above 0. |
+| `compact` | boolean | `false` | – | Draw in what lies far out, as the graph view's live drawing does: every node keeps its direction from the middle. A graph of under 200 nodes stays as it is. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |

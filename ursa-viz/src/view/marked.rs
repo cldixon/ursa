@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::highlight::{flag, fresh_reach, other_reach, MARK_REACH};
-use crate::labels::{choose, Ask, Placed};
+use crate::labels::{choose, tier, Ask, Placed, PLAIN};
 use crate::marks::{EdgeMark, Edges, Weights, ARROW_PER_WIDTH, MOST_WIDE};
 use crate::scene::Camera;
 
@@ -202,6 +202,17 @@ impl View {
                 new,
             )
         };
+        // Over a field of dots the nodes that are drawn are named, and those
+        // pointed at: a name beside dots alone would be of nothing seen.
+        let over = self.field_shown() >= 0.5;
+        let named = |node: &u32| {
+            !over
+                || self.field.over.binary_search(node).is_ok()
+                || tier(
+                    flags[*node as usize],
+                    self.fresh.0.binary_search(node).is_ok(),
+                ) < PLAIN
+        };
         let discs = self.discs();
         let (w, h) = self.camera.viewport;
         let (w, h, reach) = (f64::from(w), f64::from(h), f64::from(MARK_REACH));
@@ -212,14 +223,21 @@ impl View {
                 let cells = discs.cells_in(grid, -reach, -reach, w + reach, h + reach);
                 choose(
                     &discs,
-                    grid.runs(cells).flatten().copied(),
+                    grid.runs(cells).flatten().copied().filter(named),
                     &ask,
                     shown,
                     ring,
                     width,
                 )
             }
-            None => choose(&discs, 0..self.x.len() as u32, &ask, shown, ring, width),
+            None => choose(
+                &discs,
+                (0..self.x.len() as u32).filter(named),
+                &ask,
+                shown,
+                ring,
+                width,
+            ),
         };
         self.labelled = placed.iter().map(|p| p.node).collect();
         self.labelled.sort_unstable();

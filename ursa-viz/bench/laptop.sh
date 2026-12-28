@@ -3,10 +3,12 @@
 #
 #   ursa-viz/bench/laptop.sh            # R-MAT and grid, 100K and 1M edges
 #   ursa-viz/bench/laptop.sh --quick    # R-MAT at 100K edges alone
+#   ursa-viz/bench/laptop.sh --dots     # the same as the first, drawn as a field of dots
 #
 # Builds ursa-viz for the web (or takes the build in PKG=, a directory with
 # ursa_viz.js), then runs bench.ts in a headed Chrome over WebGPU, and prints
-# the tables. The results go to bench/results-laptop.json. Keep the window in
+# the tables. The results go to bench/results-laptop.json (--dots: to
+# bench/results-laptop-dots.json). Keep the window in
 # front, the machine on power and nothing else busy until it is done.
 #
 # Needs bun and Chrome (CHROME=/path/to/it if it is not found); to build,
@@ -17,11 +19,12 @@ repo=$(dirname "$viz")
 cd "$repo"
 
 die() { echo "laptop.sh: $*" >&2; exit 1; }
-sizes=100k,1m graphs=rmat,grid
+sizes=100k,1m graphs=rmat,grid query='' name=results-laptop
 case "${1:-}" in
   "") ;;
   --quick) sizes=100k graphs=rmat ;;
-  *) die "unknown option $1 (there is --quick)" ;;
+  --dots) query=field=1 name=results-laptop-dots ;;
+  *) die "unknown option $1 (there are --quick and --dots)" ;;
 esac
 
 command -v bun >/dev/null || die "bun is not installed: https://bun.sh"
@@ -49,8 +52,8 @@ fi
 
 cd "$viz"
 bun -e 'await import("playwright")' 2>/dev/null || bun add --no-save playwright@1.63.0
-out=$viz/bench/results-laptop.json
-HEADED=${HEADED:-1} CHROME=$CHROME BACKENDS=webgpu GRAPHS=$graphs SIZES=$sizes MODES=multilevel NATIVE=0 \
+out=$viz/bench/$name.json
+HEADED=${HEADED:-1} CHROME=$CHROME BACKENDS=webgpu GRAPHS=$graphs SIZES=$sizes MODES=multilevel NATIVE=0 QUERY=$query \
   bun tests/browser/bench.ts "$out"
 echo
 bun bench/report.ts "$out"
