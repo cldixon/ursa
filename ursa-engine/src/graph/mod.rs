@@ -60,6 +60,7 @@ pub use describe::{describe_graph, show_graphs};
 pub use schema::{edges_plan, edges_plan_from, nodes_plan, nodes_plan_from, GraphSchema};
 
 pub mod apply;
+mod apply_at_once;
 mod catalog_table;
 mod exclude;
 mod exec;
@@ -81,6 +82,7 @@ pub mod path_search;
 pub mod pattern;
 mod pattern_expand;
 mod pattern_fuse;
+mod planned;
 mod predicates;
 mod projection;
 pub mod provenance;

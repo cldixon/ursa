@@ -1910,7 +1910,7 @@ ORDER BY parts DESC, m.id;
 └───────┴───────┴──────────────┘
 ```
 
-Each call runs on the graph's cached index, so only the function's own work is repeated, once per distinct value. A function of any family works this way, traversals too, and so does a `LATERAL` subquery around one. `LEFT JOIN LATERAL ... ON TRUE` keeps a row whose call returns nothing, with NULLs, and an `ON` condition filters each row's results. `LATERAL GRAPH_TABLE` is not supported yet.
+Each call runs on the graph's cached index, so only the function's own work is repeated, once per distinct value. Quick calls run several at a time, on every core. A function of any family works this way, traversals too, and so does a `LATERAL` subquery around one. `LEFT JOIN LATERAL ... ON TRUE` keeps a row whose call returns nothing, with NULLs, and an `ON` condition filters each row's results. `LATERAL GRAPH_TABLE` is not supported yet.
 
 ## One run per month: partition
 
