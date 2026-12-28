@@ -211,6 +211,17 @@ pub struct PathColumns {
     pub elements: bool,
 }
 
+impl PathColumns {
+    /// These columns and `other`'s.
+    pub fn with(self, other: PathColumns) -> PathColumns {
+        PathColumns {
+            vertices: self.vertices || other.vertices,
+            edges: self.edges || other.edges,
+            elements: self.elements || other.elements,
+        }
+    }
+}
+
 /// The schema of a search's rows, for node ids of `id_type`.
 pub fn schema(id_type: &DataType, columns: PathColumns) -> Schema {
     let list = |t: DataType| DataType::List(Arc::new(Field::new_list_field(t, false)));

@@ -924,3 +924,71 @@ async fn a_lateral_graph_table() {
     .await;
     assert_contains(&explain, "GraphApplyExec: Inner join, for each (s.id)");
 }
+
+/// An aggregate in `COLUMNS` over a quantified edge is over the edges of
+/// each path (URSA-34): a group variable's aggregate.
+#[tokio::test]
+async fn aggregates_over_the_edges_of_a_path() {
+    let ctx = students().await;
+    // From David: no edge, 4->3 (17), and 4->3->0 (17 and 13).
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[k:knows]->{0,2}(b:person) \
+               COLUMNS (b.id, vertices(p) AS v, sum(k.createdate) AS s, count(k.createdate) AS n, \
+               max(k.createdate), array_agg(k.dst ORDER BY k.createdate) AS d)) ORDER BY 1";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "0|[4, 3, 0]|30|2|17|[0, 3]",
+            "3|[4, 3]|17|1|17|[3]",
+            "4|[4]||0||"
+        ]
+    );
+    // In an expression, with a selector, and without a path variable.
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH ALL SHORTEST (a:person WHERE a.id = 0)-[k:knows]->*\
+               (b:person WHERE b.id = 3) COLUMNS (sum(k.createdate) * 2 AS cost))";
+    assert_eq!(rows(&ctx, sql).await, ["24"]);
+    // Either way along the edges: both paths to Daniel, by 3->0 and by 0->3.
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4)-[k:knows]-{1,2}(b:person) \
+               COLUMNS (b.id, sum(k.createdate) AS s)) ORDER BY 1, 2";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["0|29", "0|30", "1|32", "2|33", "3|17", "4|34"]
+    );
+    // In a path of several edges, each quantified edge has its own; the path
+    // of no `knows` edge has none.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)-[k:knows]->*\
+               (b:person)-[s:studyat]->(c:school) \
+               COLUMNS (c.name, sum(k.createdate) AS cost, path_length(p) AS n)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["UVA||1", "VU|30|3"]);
+    // The same as the edges' rows, unnested and summed outside.
+    let outside = "SELECT b, sum(createdate) FROM (SELECT b, m, unnest(e) AS e FROM GRAPH_TABLE (pg MATCH p = \
+                   (a:person WHERE a.id = 0)-[k:knows]->{1,3}(b:person) COLUMNS (b.id AS b, edges(p) AS e, \
+                   MATCHNUM() AS m)) ) JOIN (SELECT row_number() OVER () - 1 AS r, createdate FROM know) \
+                   ON e = r GROUP BY b, m ORDER BY 1, 2";
+    let inside =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 0)-[k:knows]->{1,3}(b:person) \
+                  COLUMNS (b.id AS b, sum(k.createdate) AS s)) ORDER BY 1, 2";
+    assert_eq!(rows(&ctx, inside).await, rows(&ctx, outside).await);
+
+    for (sql, expected) in [
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (sum(k.createdate + a.id)))",
+            "sum(k.createdate + a.id) is an aggregate over the edges of 'k', so it can read only k's properties; it also reads 'a'",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->(b:person) COLUMNS (sum(k.createdate)))",
+            "aggregates in COLUMNS need a quantified edge variable, as sum(e.amount) for -[e]->{1,3}",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (k.createdate))",
+            "edge 'k' is quantified, so it stands for several edges; use an aggregate in COLUMNS, as sum(k.amount), or edges(p)",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (sum(k.nope)))",
+            "nope",
+        ),
+    ] {
+        assert_contains(&err(&ctx, sql).await, expected);
+    }
+}

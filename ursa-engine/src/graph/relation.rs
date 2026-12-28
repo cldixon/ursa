@@ -2867,6 +2867,8 @@ impl GraphFunctions {
             }
         }
         let mut columns = parse_select_items(&lowered.columns)?;
+        // Aggregates over the edges of a quantified edge (`sum(e.amount)`).
+        let groups = group_aggregates(&mut columns, pattern, lowered, context)?;
         // Path functions (`path_length(p)`) read their path's relation.
         let paths: Vec<String> = lowered
             .segments
@@ -3196,11 +3198,17 @@ impl GraphFunctions {
                     selector: segment.selector,
                     mode: segment.mode,
                 },
-                segment
-                    .path
-                    .as_ref()
-                    .and_then(|p| used.get(p).copied())
-                    .unwrap_or_default(),
+                PathColumns {
+                    edges: groups.iter().any(|g| g.segment == segment.var),
+                    ..PathColumns::default()
+                }
+                .with(
+                    segment
+                        .path
+                        .as_ref()
+                        .and_then(|p| used.get(p).copied())
+                        .unwrap_or_default(),
+                ),
                 Arc::new(edges),
                 vertices,
                 Arc::new(starts),
@@ -3312,6 +3320,9 @@ impl GraphFunctions {
             if let Some(predicate) = subqueries.into_iter().reduce(Expr::and) {
                 branch = branch.filter(predicate)?;
             }
+            if !groups.is_empty() {
+                branch = self.with_group_aggregates(branch, &groups, graph, lowered, context)?;
+            }
             let schema = branch.schema().clone();
             let mut projection = Vec::new();
             for item in &columns {
@@ -3397,7 +3408,7 @@ impl GraphFunctions {
             };
             if projection.iter().any(aggregate) {
                 return Err(plan(
-                    "in GRAPH_TABLE: aggregates in COLUMNS need a quantified edge variable, which is not supported yet; aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)"
+                    "in GRAPH_TABLE: aggregates in COLUMNS need a quantified edge variable, as sum(e.amount) for -[e]->{1,3}: they are over the edges of a path. To aggregate over the matches, aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)"
                         .to_string(),
                 ));
             }
@@ -3440,6 +3451,104 @@ impl GraphFunctions {
             plan = plan.union(branch)?;
         }
         plan.build()
+    }
+
+    /// `branch`, a pattern's match, with each aggregate of `groups` as a
+    /// column: the aggregate over the edges of that row's path.
+    ///
+    /// Per searched edge with aggregates: the distinct `edges` lists of the
+    /// match's rows are unnested, joined to the edge table by the edges' row
+    /// numbers, and aggregated by the list they came from; the result is
+    /// joined back on the list. An aggregate depends on the path's edges
+    /// alone, so rows with the same edges share one. A path of no edges has
+    /// no row there, so its aggregates are NULL (a `count` is then 0: see
+    /// [`group_aggregates`]).
+    fn with_group_aggregates(
+        &self,
+        branch: LogicalPlanBuilder,
+        groups: &[GroupAggregate],
+        graph: &PropertyGraph,
+        lowered: &super::pattern::Lowered,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlanBuilder> {
+        use super::edge_rows::{EdgeRowsNode, EDGE_ROW};
+        use datafusion::logical_expr::JoinType;
+        const PATH: &str = "__ursa_group_path";
+        const EDGE: &str = "__ursa_group_edge";
+        let matched = branch.build()?;
+        let mut out = LogicalPlanBuilder::from(matched.clone());
+        let mut segments: Vec<&str> = groups.iter().map(|g| g.segment.as_str()).collect();
+        segments.dedup();
+        for name in segments {
+            let segment = lowered
+                .segments
+                .iter()
+                .find(|s| s.var == name)
+                .expect("an aggregate's segment");
+            // The edge table's rows, numbered as the paths' edges are, under
+            // the edge variable's name.
+            let table = self.graph_source(graph, &segment.edges, context)?;
+            let scan = LogicalPlanBuilder::scan(segment.edges.clone(), table, None)?.build()?;
+            let at = |column: &str| scan.schema().as_arrow().index_of(column);
+            let endpoints = (at(&segment.source)?, at(&segment.destination)?);
+            let rows = LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
+                node: Arc::new(EdgeRowsNode::try_new(Arc::new(scan), endpoints)?),
+            }));
+            let unqualified = |name: &str| Expr::Column(Column::new_unqualified(name));
+            let properties: Vec<Expr> = match &segment.properties {
+                None => rows
+                    .schema()
+                    .fields()
+                    .iter()
+                    .filter(|f| !super::composite::is_derived(f.name()))
+                    .map(|f| unqualified(f.name()))
+                    .collect(),
+                Some(properties) => properties
+                    .iter()
+                    .map(|(column, name)| unqualified(column).alias(name))
+                    .chain([unqualified(EDGE_ROW)])
+                    .collect(),
+            };
+            let edges = rows
+                .project(properties)?
+                .alias(segment.edge.as_str())?
+                .build()?;
+            let list = Expr::Column(Column::new(Some(name), super::path_search::EDGES));
+            let path = || Expr::Column(Column::from_name(PATH));
+            let steps = LogicalPlanBuilder::from(matched.clone())
+                .project(vec![list.clone().alias(PATH)])?
+                .distinct()?
+                .project(vec![path(), path().alias(EDGE)])?
+                .unnest_column(EDGE)?;
+            let joined = steps.join(
+                edges,
+                JoinType::Inner,
+                (
+                    vec![Column::from_name(EDGE)],
+                    vec![Column::new(Some(segment.edge.as_str()), EDGE_ROW)],
+                ),
+                None,
+            )?;
+            let key = format!("{PATH}_{name}");
+            let mut aggregates = Vec::new();
+            let mut columns = vec![path().alias(&key)];
+            for group in groups.iter().filter(|g| g.segment == name) {
+                let aggregate = context.sql_to_expr(group.call.clone(), joined.schema())?;
+                aggregates.push(aggregate.alias(&group.name));
+                columns.push(Expr::Column(Column::from_name(&group.name)));
+            }
+            let aggregated = joined
+                .aggregate(vec![path()], aggregates)?
+                .project(columns)?
+                .alias(GROUPS)?
+                .build()?;
+            out = out.join_on(
+                aggregated,
+                JoinType::Left,
+                vec![list.eq(Expr::Column(Column::new(Some(GROUPS), key)))],
+            )?;
+        }
+        Ok(out)
     }
 
     fn first_argument_is_a_graph(
@@ -3797,6 +3906,134 @@ fn path_functions<V: VisitMut>(
         ControlFlow::Break(e) => Err(e),
         ControlFlow::Continue(()) => Ok(()),
     }
+}
+
+/// An aggregate over the edges of a quantified edge, `sum(e.amount)` in
+/// `-[e]->{1,3}`: a group variable's aggregate (URSA-34).
+#[derive(Debug, Clone, PartialEq)]
+struct GroupAggregate {
+    /// The searched edge's relation ([`super::pattern::Segment::var`]).
+    segment: String,
+    /// The column it is computed as.
+    name: String,
+    /// The aggregate, as written.
+    call: ast::Expr,
+}
+
+/// The relation the aggregates of [`GroupAggregate`]s are columns of.
+const GROUPS: &str = "__ursa_groups";
+
+/// Replace each aggregate over the edges of a quantified edge in `items`
+/// with the column it is computed as, and return them.
+///
+/// An aggregate is one over a quantified edge when it reads that edge's
+/// properties, and then it reads nothing else: `sum(e.amount)`, `max(e.at)`,
+/// `count(e.id)`, `array_agg(e.kind)`. Any aggregate function works; each is
+/// over the edges of one path, in no order. A `count` of a path of no edges
+/// is 0, and any other aggregate of one is NULL.
+fn group_aggregates(
+    items: &mut [ast::SelectItem],
+    pattern: &super::pattern::Pattern,
+    lowered: &super::pattern::Lowered,
+    context: &dyn RelationPlannerContext,
+) -> Result<Vec<GroupAggregate>> {
+    use super::pattern::Element;
+    let quantified: BTreeSet<&str> = pattern
+        .paths
+        .iter()
+        .flat_map(|p| &p.elements)
+        .filter_map(|element| match element {
+            Element::Edge(spec, _, Some(_)) => spec.var.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let mut groups: Vec<GroupAggregate> = Vec::new();
+    if quantified.is_empty() {
+        return Ok(groups);
+    }
+    for item in items.iter_mut() {
+        // An unnamed aggregate is named as written: `sum(e.amount)`.
+        if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
+            *item = ast::SelectItem::ExprWithAlias {
+                expr: expr.clone(),
+                alias: ast::Ident::with_quote('"', expr.to_string()),
+            };
+        }
+        let flow = visit_expressions_mut(item, |expr: &mut ast::Expr| {
+            let ast::Expr::Function(f) = expr else {
+                return ControlFlow::Continue(());
+            };
+            let [name] = f.name.0.as_slice() else {
+                return ControlFlow::Continue(());
+            };
+            let Some(function) = name.as_ident().map(|i| i.value.to_lowercase()) else {
+                return ControlFlow::Continue(());
+            };
+            if f.over.is_some()
+                || context
+                    .context_provider()
+                    .get_aggregate_meta(&function)
+                    .is_none()
+            {
+                return ControlFlow::Continue(());
+            }
+            // The variables the aggregate reads.
+            let mut read: BTreeSet<String> = BTreeSet::new();
+            let _ = ast::visit_expressions(&f.args, |e: &ast::Expr| {
+                if let ast::Expr::CompoundIdentifier(parts) = e {
+                    if let Some(var) = parts.first() {
+                        read.insert(context.normalize_ident(var.clone()));
+                    }
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            let Some(edge) = read.iter().find(|v| quantified.contains(v.as_str())) else {
+                return ControlFlow::Continue(());
+            };
+            if read.len() > 1 {
+                return ControlFlow::Break(plan(format!(
+                    "in GRAPH_TABLE: {expr} is an aggregate over the edges of '{edge}', so it can read only {edge}'s properties; it also reads {}",
+                    read.iter()
+                        .filter(|v| *v != edge)
+                        .map(|v| format!("'{v}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+            let Some(segment) = lowered
+                .segments
+                .iter()
+                .find(|s| &s.edge == edge && !s.fixed)
+            else {
+                return ControlFlow::Continue(());
+            };
+            let name = format!("g{}", groups.len());
+            let column = ast::Expr::CompoundIdentifier(vec![
+                ast::Ident::with_quote('"', GROUPS),
+                ast::Ident::with_quote('"', &name),
+            ]);
+            let call = std::mem::replace(expr, column);
+            if function == "count" {
+                let sql = format!("coalesce({expr}, 0)");
+                match parse_sql_expr(&sql) {
+                    Ok(counted) => *expr = counted,
+                    Err(e) => return ControlFlow::Break(e),
+                }
+            }
+            groups.push(GroupAggregate {
+                segment: segment.var.clone(),
+                name,
+                call,
+            });
+            ControlFlow::Continue(())
+        });
+        if let ControlFlow::Break(e) = flow {
+            return Err(e);
+        }
+    }
+    // By segment, so that each segment's aggregates are computed together.
+    groups.sort_by(|a, b| a.segment.cmp(&b.segment));
+    Ok(groups)
 }
 
 /// What a selector keeps of a path of several edges (see
@@ -5262,7 +5499,7 @@ fn several_edges(pattern: &super::pattern::Pattern, var: &str) -> Option<DataFus
             }
             if quantifier.is_some() {
                 return Some(plan(format!(
-                    "in GRAPH_TABLE: edge '{var}' is quantified, so it stands for several edges; use edges(p), or an aggregate once group variables are supported"
+                    "in GRAPH_TABLE: edge '{var}' is quantified, so it stands for several edges; use an aggregate in COLUMNS, as sum({var}.amount), or edges(p)"
                 )));
             }
             if whole {
