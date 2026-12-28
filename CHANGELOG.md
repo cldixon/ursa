@@ -14,6 +14,18 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Keys of several columns in a property graph** (URSA-143). `VERTEX TABLES
+  (account KEY (bank, number))`, with `SOURCE KEY (from_bank, from_number)
+  REFERENCES account (bank, number)` on the edges, defines a graph whose
+  nodes are named by more than one column; before, the definition was
+  refused. A node's id is then a struct with a field for each key column,
+  `{bank: north, number: 1}`: in every algorithm's and traversal's result, in
+  `bank.nodes`, and as `element_id(a)` and `vertices(p)` in `GRAPH_TABLE`. A
+  node is given the same way, `source => {bank: 'north', number: 1}`. A
+  vertex `KEY` left out is the table's primary key or the columns the edges
+  reference, of any number. Each key column is an integer or a string. The
+  functions over two vertex tables (`bipartite_projection`,
+  `bipartite_sets`, `max_matching`) do not take such keys yet, and say so.
 - **`read_csv` takes `names`, `all_varchar`, `nullstr` and `skip`**, as DuckDB
   does (URSA-35). `names => ['src', 'dst']` names the first columns and leaves
   their types inferred; `all_varchar => true` reads every column as text;
@@ -93,6 +105,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Fixed
 
+- **A field of a struct read from a subquery that redefines the struct's
+  column** (URSA-143). `SELECT id['x'] FROM (SELECT named_struct('x', id) AS
+  id, n FROM t) WHERE n < 2` was refused with "Cannot access field at
+  argument 1: type Utf8 is not Struct": DataFusion's optimizer read the field
+  of the table's `id` instead of the subquery's. The field is now read from
+  the column the query names.
 - **A chain of joins over whole tables is no longer built on one core**
   (URSA-231). DataFusion estimated the rows of `person JOIN message ON
   message.creator_id = person.id` at the rows of `person`, and the join above

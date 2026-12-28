@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use datafusion::arrow::compute::can_cast_types;
-use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
 use datafusion::catalog::default_table_source::{provider_as_source, source_as_provider};
 use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
@@ -330,6 +330,24 @@ impl RelationPlanner for GraphFunctions {
         let (graph, two, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
         let (exclusions, rest) = Exclusions::take(target, rest, context)?;
+        // Node ids that are keys of several columns (URSA-143): the result's
+        // ids are given as structs; node ids are not taken as arguments yet.
+        let key = self.id_key(&graph, two.as_ref(), context)?;
+        if key.is_some() && two.is_some() {
+            return Err(DataFusionError::NotImplemented(format!(
+                "{}() over an edge table between two vertex tables, one of whose keys has \
+                 several columns, is not supported yet: the ids of both tables are one column. \
+                 Give the nodes a key of one column in a view to use it",
+                target.name()
+            )));
+        }
+        let key_columns: Option<Vec<String>> = key
+            .as_ref()
+            .map(|fields| fields.iter().map(|f| f.name().clone()).collect());
+        let key_columns = key_columns.as_deref();
+        let planned = |plan: LogicalPlan, target: Target, alias: Option<ast::TableAlias>| {
+            planned(decoded(plan, key.as_ref(), target)?, target, alias)
+        };
         // `partition =>` (URSA-169), on every function but the traversals.
         let (partition, rest) = partition::take(target.name(), rest, context)?;
         if let (Some(_), Target::Traversal(spec)) = (&partition, target) {
@@ -375,7 +393,7 @@ impl RelationPlanner for GraphFunctions {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
                 let node = values_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
-                let node = exclusions.apply(node, target.name(), context)?;
+                let node = exclusions.apply(node, target.name(), key_columns, context)?;
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -446,7 +464,14 @@ impl RelationPlanner for GraphFunctions {
                 let two = two.as_ref();
                 let node =
                     traversal_node(spec, &graph, edges, vertices, rest, context, &nodes, two)?;
-                let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
+                let excluded = exclusions.plans(
+                    &node.graph,
+                    &node.id_type,
+                    spec.name,
+                    key_columns,
+                    context,
+                )?;
+                let node = match excluded {
                     Some((nodes, edges, excluded)) => {
                         node.with_exclusions(nodes, edges, excluded)?
                     }
@@ -459,12 +484,48 @@ impl RelationPlanner for GraphFunctions {
             }
         };
         let node = node(&graph, edges, vertices, weights, outputs, per_node)?;
-        let node = exclusions.apply(node, target.name(), context)?;
+        let node = exclusions.apply(node, target.name(), key_columns, context)?;
         let plan = LogicalPlan::Extension(Extension {
             node: Arc::new(node),
         });
         planned(partitioned(plan)?, target, alias)
     }
+}
+
+/// `plan`, the result of the graph function `target`, with its node ids
+/// given as the key `key` when the graph's keys have several columns (see
+/// [`super::composite`]): the columns a traversal says are ids, and any
+/// other function's column whose role is `node`.
+fn decoded(plan: LogicalPlan, key: Option<&Fields>, target: Target) -> Result<LogicalPlan> {
+    let Some(key) = key else {
+        return Ok(plan);
+    };
+    let schema = Arc::clone(plan.schema());
+    let is_id = |f: &Field| match target {
+        Target::Traversal(spec) => spec
+            .outputs
+            .iter()
+            .any(|o| o.ty == traversal::OutputType::Id && o.name == f.name()),
+        _ => f.metadata().get(provenance::ROLE).map(String::as_str) == Some(provenance::ROLE_NODE),
+    };
+    if !schema.fields().iter().any(|f| is_id(f)) {
+        return Ok(plan);
+    }
+    let exprs: Vec<Expr> = schema
+        .iter()
+        .map(|(q, f)| {
+            let column = Expr::Column(Column::new(q.cloned(), f.name()));
+            match is_id(f) {
+                true => provenance::marked(
+                    super::composite::decode(column, key.clone())
+                        .alias_qualified(q.cloned(), f.name()),
+                    f.metadata().clone().into_iter().collect(),
+                ),
+                false => column,
+            }
+        })
+        .collect();
+    LogicalPlanBuilder::from(plan).project(exprs)?.build()
 }
 
 /// The planned relation for the graph node `plan`.
@@ -593,6 +654,11 @@ fn values_node(
                 attribute_values(graph, expr, context, nodes)?.map_err(in_param("attribute"))?;
             ("attribute", values)
         }
+    };
+    // Ids given as the keys of several columns they are (URSA-143).
+    let values = match graph.id_columns() {
+        Some((_, columns)) => super::composite::ids_as_text(values, 1, columns)?,
+        _ => values,
     };
     let schema = values.schema();
     let columns = schema.fields().len();
@@ -735,12 +801,18 @@ fn attribute_values(
     let table = TableReference::partial(graph.name.as_str(), "nodes");
     let scan = LogicalPlanBuilder::scan(table.clone(), nodes(&*context)?, None)?.build()?;
     Ok(context.sql_to_expr(expr, scan.schema()).and_then(|value| {
-        LogicalPlanBuilder::from(scan)
+        let values = LogicalPlanBuilder::from(scan)
             .project(vec![
                 Expr::Column(Column::new(Some(table), "id")),
                 value.alias("value"),
             ])?
-            .build()
+            .build()?;
+        // The nodes table gives a key of several columns as a struct; the
+        // index holds its text (see `super::composite`).
+        match graph.id_columns() {
+            Some((_, columns)) => super::composite::ids_as_text(values, 1, columns),
+            None => Ok(values),
+        }
     }))
 }
 
@@ -878,6 +950,7 @@ fn traversal_node(
         function: spec.name,
         graph: &graph.name,
         id_type: &id_type,
+        key: graph.id_columns().map(|(_, columns)| columns),
     };
     let mut inputs = Vec::with_capacity(nodes.len());
     let mut written = Vec::with_capacity(nodes.len());
@@ -1075,12 +1148,14 @@ impl Exclusions {
         self,
         node: GraphAlgorithmNode,
         function: &str,
+        key: Option<&[String]>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<GraphAlgorithmNode> {
         match self.plans(
             &node.graph.clone(),
             &node.id_type.clone(),
             function,
+            key,
             context,
         )? {
             Some((nodes, edges, excluded)) => node.with_exclusions(nodes, edges, excluded),
@@ -1089,14 +1164,16 @@ impl Exclusions {
     }
 
     /// The plans of the nodes and the edges these leave out of `graph`,
-    /// whose node ids have type `id_type`, and the two as written; `None`
-    /// when nothing is left out.
+    /// whose node ids have type `id_type` (and are keys of the columns `key`
+    /// when they have several), and the two as written; `None` when nothing
+    /// is left out.
     #[allow(clippy::type_complexity)]
     fn plans(
         self,
         graph: &str,
         id_type: &DataType,
         function: &str,
+        key: Option<&[String]>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<Option<(Option<Arc<LogicalPlan>>, Option<Arc<LogicalPlan>>, Excluded)>> {
         if self.nodes.is_none() && self.edges.is_none() {
@@ -1106,6 +1183,7 @@ impl Exclusions {
             function,
             graph,
             id_type,
+            key,
         };
         let mut excluded = Excluded {
             function: function.to_string(),
@@ -1144,9 +1222,76 @@ struct NodeIds<'a> {
     function: &'a str,
     graph: &'a str,
     id_type: &'a DataType,
+    /// The key columns, when node ids are keys of several columns (see
+    /// [`super::composite`]): an id is then given as a struct of them, and
+    /// read as the key's text, which is what the index holds.
+    key: Option<&'a [String]>,
 }
 
 impl NodeIds<'_> {
+    /// `plan`, a query whose first `ids` columns are node ids, with each
+    /// given as a struct as the text of that key.
+    fn keyed(&self, param: &TraversalParam, plan: LogicalPlan, ids: usize) -> Result<LogicalPlan> {
+        let Some(key) = self.key else {
+            return Ok(plan);
+        };
+        for field in plan.schema().fields().iter().take(ids) {
+            let ty = field.data_type();
+            if !matches!(ty, DataType::Struct(_) | DataType::Null) {
+                return Err(self.not_keys(param, key, &format!("a column of type {ty}")));
+            }
+        }
+        super::composite::ids_as_text(plan, ids, key)
+    }
+
+    /// The node ids given to `param` are not keys of the columns `key`.
+    fn not_keys(&self, param: &TraversalParam, key: &[String], got: &str) -> DataFusionError {
+        let example: Vec<String> = key.iter().map(|c| format!("{c}: …")).collect();
+        plan(format!(
+            "{}({} =>): a node id of graph '{}' is a key of {} columns ({}); give each as a \
+             struct, as {{{}}}; got {got}",
+            self.function,
+            param.name,
+            self.graph,
+            key.len(),
+            super::composite::written(key),
+            example.join(", ")
+        ))
+    }
+
+    /// [`Self::values`] for keys of several columns: each element a struct.
+    fn key_values(
+        &self,
+        param: &TraversalParam,
+        elems: Vec<ast::Expr>,
+        key: &[String],
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        let empty = Arc::new(DFSchema::empty());
+        let simplifier = ExprSimplifier::new(
+            SimplifyContext::builder()
+                .with_schema(Arc::clone(&empty))
+                .build(),
+        );
+        let rows = elems
+            .into_iter()
+            .map(|e| {
+                let written = e.to_string();
+                let not_a_key = |_: DataFusionError| self.not_keys(param, key, &written);
+                let expr = context.sql_to_expr(e, &empty).map_err(not_a_key)?;
+                let text = match expr.get_type(&empty).map_err(not_a_key)? {
+                    DataType::Null => Expr::Literal(ScalarValue::Utf8(None), None),
+                    DataType::Struct(given) => {
+                        super::composite::struct_as_text(expr, &given, key).map_err(not_a_key)?
+                    }
+                    _ => return Err(self.not_keys(param, key, &written)),
+                };
+                Ok(vec![simplifier.simplify(text).map_err(not_a_key)?])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        LogicalPlanBuilder::values(rows).and_then(LogicalPlanBuilder::build)
+    }
+
     /// The plan of the node-id argument `expr` to `param`: one column (see
     /// the module docs).
     fn input(
@@ -1187,6 +1332,7 @@ impl NodeIds<'_> {
                             crate::user_message(&e).replace('\n', " ")
                         ))
                     })?;
+                let subquery = self.keyed(param, subquery, 1)?;
                 let columns = subquery.schema().fields().len();
                 let weighted = param.ty == TraversalParamType::WeightedNodes;
                 if weighted && columns == 2 {
@@ -1242,6 +1388,9 @@ impl NodeIds<'_> {
         let (f, p) = (self.function, param.name);
         if elems.is_empty() {
             return no_ids(1);
+        }
+        if let Some(key) = self.key {
+            return self.key_values(param, elems, key, context);
         }
         if let Some(ids) = self.literal_ids(&elems) {
             return ids;
@@ -1439,6 +1588,7 @@ impl NodeIds<'_> {
             TraversalParamType::Labels => 1,
             _ => 2,
         };
+        let pairs = self.keyed(param, pairs, ids)?;
         for field in pairs.schema().fields().iter().take(ids) {
             let ty = field.data_type();
             if !traversal::is_node_id_type(ty, self.id_type) {
@@ -2251,16 +2401,13 @@ impl GraphFunctions {
         let Some(v) = &graph.vertices else {
             return Ok(None);
         };
-        let source = match self.registry.file_table(&graph.name, &v.table) {
-            Some(provider) => provider_as_source(provider),
-            None => self.table_source(&v.table, context).map_err(|e| {
-                plan(format!(
-                    "graph '{}': its vertex table cannot be read: {}",
-                    graph.name,
-                    crate::user_message(&e)
-                ))
-            })?,
-        };
+        let source = self.read_as(&graph.name, &v.table, context).map_err(|e| {
+            plan(format!(
+                "graph '{}': its vertex table cannot be read: {}",
+                graph.name,
+                crate::user_message(&e)
+            ))
+        })?;
         let key = Expr::Column(Column::new(Some(v.table.clone()), &v.key));
         let plan = LogicalPlanBuilder::scan(v.table.clone(), source, None)?
             .project(vec![key.alias(VERTEX_KEY)])
@@ -2275,6 +2422,76 @@ impl GraphFunctions {
             })?
             .build()?;
         Ok(Some(plan))
+    }
+
+    /// The fields of `graph`'s node ids as a struct, when its keys have
+    /// several columns (see [`super::composite`]): the key columns' names
+    /// and types.
+    fn id_key(
+        &self,
+        graph: &GraphDef,
+        two: Option<&TwoTables>,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<Option<Fields>> {
+        let columns = match two {
+            Some(tables) => [&tables.source, &tables.destination]
+                .into_iter()
+                .find(|v| !v.key_columns.is_empty())
+                .map(|v| (&v.table, v.key_columns.as_slice())),
+            None => graph.id_columns(),
+        };
+        let Some((table, columns)) = columns else {
+            return Ok(None);
+        };
+        let schema = self.read_as(&graph.name, table, context)?.schema();
+        super::composite::key_fields(table, &schema, columns).map(Some)
+    }
+
+    /// For each node variable of `lowered` whose key has several columns,
+    /// and each path over such nodes, a NULL of the struct its ids are given
+    /// as (see [`key_structs`]); empty for a graph without such keys.
+    fn key_structs(
+        &self,
+        graph: &PropertyGraph,
+        lowered: &super::pattern::Lowered,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<HashMap<String, ast::Expr>> {
+        use super::pattern::VariableKind;
+        let mut keys = HashMap::new();
+        if !graph.has_composite_keys() {
+            return Ok(keys);
+        }
+        let default = graph.default_pair();
+        let like = |label: Option<&str>| -> Result<Option<ast::Expr>> {
+            let columns = match label {
+                Some(label) => graph
+                    .vertex_tables
+                    .iter()
+                    .find(|v| v.name == label && !v.key_columns.is_empty())
+                    .map(|v| (&v.table, v.key_columns.as_slice())),
+                None => default.as_ref().and_then(|d| d.id_columns()),
+            };
+            let Some((table, columns)) = columns else {
+                return Ok(None);
+            };
+            let schema = self.read_as(&graph.name, table, context)?.schema();
+            let fields = super::composite::key_fields(table, &schema, columns)?;
+            parse_sql_expr(&super::composite::like_sql(&fields)).map(Some)
+        };
+        for v in &lowered.variables {
+            if let VariableKind::Node { label, .. } = &v.kind {
+                if let Some(like) = like(label.as_deref())? {
+                    keys.insert(v.var.clone(), like);
+                }
+            }
+        }
+        for s in &lowered.segments {
+            let Some(path) = &s.path else { continue };
+            if let Some(like) = keys.get(&s.start).cloned() {
+                keys.insert(path.clone(), like);
+            }
+        }
+        Ok(keys)
     }
 
     /// What a function of two-mode graphs reads for an edge table between two
@@ -2301,10 +2518,7 @@ impl GraphFunctions {
             })
         };
         let types = [end_type(ends[0])?, end_type(ends[1])?];
-        let source_of = |t: &TableReference| match self.registry.file_table(&def.name, t) {
-            Some(provider) => Ok(provider_as_source(provider)),
-            None => self.table_source(t, context),
-        };
+        let source_of = |t: &TableReference| self.read_as(&def.name, t, context);
         let (sides, keys) = sides::sides(tables, types.each_ref(), &source_of)?;
         if sides[0].id_type == sides[1].id_type {
             return Ok((edges, keys, sides));
@@ -2449,9 +2663,26 @@ impl GraphFunctions {
         table: &TableReference,
         context: &dyn RelationPlannerContext,
     ) -> Result<Arc<dyn TableSource>> {
-        match self.registry.file_table(&graph.name, table) {
-            Some(provider) => Ok(provider_as_source(provider)),
-            None => self.table_source(table, context),
+        self.read_as(&graph.name, table, context)
+    }
+
+    /// The table `table` as the graph called `graph` reads it: a file the
+    /// graph opened when it was created, or else the session's table; with
+    /// the columns the graph derives from its keys of several columns (see
+    /// [`super::composite`]).
+    fn read_as(
+        &self,
+        graph: &str,
+        table: &TableReference,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<Arc<dyn TableSource>> {
+        let source = match self.registry.file_table(graph, table) {
+            Some(provider) => provider_as_source(provider),
+            None => self.table_source(table, context)?,
+        };
+        match self.registry.get(graph) {
+            Some(def) => super::composite::keyed_source(&def, table, source),
+            None => Ok(source),
         }
     }
 
@@ -2658,7 +2889,10 @@ impl GraphFunctions {
             .filter_map(|s| s.path.clone())
             .collect();
         let mut used: HashMap<String, PathColumns> = HashMap::new();
+        // Keys of several columns are given as structs (URSA-143).
+        let keys = self.key_structs(graph, lowered, context)?;
         for (condition, _) in &mut conditions {
+            key_structs(condition, &keys, context)?;
             super::predicates::rewrite(condition, lowered, graph, context)?;
             path_functions(condition, &paths, &mut used, context)?;
         }
@@ -2682,6 +2916,16 @@ impl GraphFunctions {
                     };
                 }
             }
+            if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
+                let written = expr.to_string();
+                if key_struct_of(expr, &keys, context).is_some() {
+                    *item = ast::SelectItem::ExprWithAlias {
+                        expr: expr.clone(),
+                        alias: ast::Ident::with_quote('"', written),
+                    };
+                }
+            }
+            key_structs(item, &keys, context)?;
             super::predicates::rewrite(item, lowered, graph, context)?;
             path_functions(item, &paths, &mut used, context)?;
         }
@@ -3113,7 +3357,9 @@ impl GraphFunctions {
                         };
                         // An edge's row number is not one of its properties.
                         let of_var = |(q, f): &(Option<&TableReference>, &Arc<Field>)| {
-                            of_var(&(*q, *f)) && f.name() != super::edge_rows::EDGE_ROW
+                            of_var(&(*q, *f))
+                                && f.name() != super::edge_rows::EDGE_ROW
+                                && !super::composite::is_derived(f.name())
                         };
                         let columns: Vec<Expr> = match lowered.shared.get(&var) {
                             // A variable over several tables: the properties
@@ -3444,6 +3690,64 @@ fn conjuncts(expr: &ast::Expr) -> Vec<&ast::Expr> {
         ast::Expr::Nested(inner) => conjuncts(inner),
         other => vec![other],
     }
+}
+
+/// The variable of `expr` and the struct its ids are given as, when `expr`
+/// is `element_id(a)` of a node or `vertices(p)` of a path whose keys have
+/// several columns (`keys`: a NULL of the struct, by variable).
+fn key_struct_of<'a>(
+    expr: &ast::Expr,
+    keys: &'a HashMap<String, ast::Expr>,
+    context: &dyn RelationPlannerContext,
+) -> Option<&'a ast::Expr> {
+    let ast::Expr::Function(f) = expr else {
+        return None;
+    };
+    let [name] = f.name.0.as_slice() else {
+        return None;
+    };
+    let function = name.as_ident()?.value.to_lowercase();
+    if !matches!(function.as_str(), "element_id" | "vertices") {
+        return None;
+    }
+    let FunctionArguments::List(list) = &f.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(var)))] =
+        list.args.as_slice()
+    else {
+        return None;
+    };
+    keys.get(&context.normalize_ident(var.clone()))
+}
+
+/// Wrap each `element_id(a)` and `vertices(p)` in `node` whose ids are keys
+/// of several columns, so that it gives them as structs: the call is left
+/// inside for the rewrites after this one.
+fn key_structs<V: VisitMut>(
+    node: &mut V,
+    keys: &HashMap<String, ast::Expr>,
+    context: &dyn RelationPlannerContext,
+) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let _ = visit_expressions_mut(node, |expr: &mut ast::Expr| {
+        if let Some(like) = key_struct_of(expr, keys, context) {
+            let call = format!("{}(NULL, NULL)", super::composite::DECODE);
+            if let Ok(ast::Expr::Function(mut f)) = parse_sql_expr(&call) {
+                if let FunctionArguments::List(list) = &mut f.args {
+                    list.args = vec![
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr.clone())),
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(like.clone())),
+                    ];
+                }
+                *expr = ast::Expr::Function(f);
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    Ok(())
 }
 
 /// Rewrite each path function in `node` (`path_length(p)`, `vertices(p)`,
@@ -4064,10 +4368,11 @@ impl GraphFunctions {
     ) -> Result<LogicalPlan> {
         let table = graph.edges.table.clone();
         // A file path the graph opened when it was created.
-        if let Some(file) = self.registry.file_table(&graph.name, &table) {
-            return super::edges_plan_from(graph, provider_as_source(file));
+        if self.registry.file_table(&graph.name, &table).is_some() {
+            let file = self.read_as(&graph.name, &table, context)?;
+            return super::edges_plan_from(graph, file);
         }
-        let source = self.table_source(&table, context).map_err(|e| {
+        let source = self.read_as(&graph.name, &table, context).map_err(|e| {
             plan(format!(
                 "graph '{}': its edge table cannot be read: {}",
                 graph.name,

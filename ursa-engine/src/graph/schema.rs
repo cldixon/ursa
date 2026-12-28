@@ -135,7 +135,12 @@ impl SchemaProvider for GraphSchema {
             }));
         };
         let plan = if name == EDGES {
-            edges_plan(&state, &def).await
+            // The columns derived from keys of several columns are the
+            // graph's own, not the table's.
+            match edges_plan(&state, &def).await {
+                Ok(plan) => super::composite::without_derived(plan),
+                Err(e) => Err(e),
+            }
         } else {
             nodes_plan(&state, &def).await
         };
@@ -201,9 +206,15 @@ pub async fn graph_table(
     graph: &str,
     table: &TableReference,
 ) -> Result<Arc<dyn TableProvider>> {
-    match registry(state).file_table(graph, table) {
-        Some(provider) => Ok(provider),
-        None => resolve_table(state, table).await,
+    let graphs = registry(state);
+    let provider = match graphs.file_table(graph, table) {
+        Some(provider) => provider,
+        None => resolve_table(state, table).await?,
+    };
+    // With the columns the graph derives from its keys of several columns.
+    match graphs.get(graph) {
+        Some(def) => super::composite::keyed_provider(&def, table, provider),
+        None => Ok(provider),
     }
 }
 
@@ -262,7 +273,17 @@ pub fn nodes_plan_from(
     let endpoint_type = column_type(&edges.schema(), &def.edges.table, &def.edges.source)?;
     let (vertex_def, vertices) = match (&def.vertices, vertices) {
         (None, _) => {
-            return endpoints(def, &edges)?.build();
+            let ids = endpoints(def, &edges)?;
+            // Keys of several columns: `id` is the key, as a struct.
+            return match def.id_columns() {
+                None => ids.build(),
+                Some((table, columns)) => {
+                    let key = super::composite::key_fields(table, &edges.schema(), columns)?;
+                    let id = Expr::Column(Column::new_unqualified(ID));
+                    ids.project(vec![super::composite::decode(id, key).alias(ID)])?
+                        .build()
+                }
+            };
         }
         (Some(v), Some(source)) => (v, source),
         (Some(v), None) => {
@@ -290,19 +311,29 @@ pub fn nodes_plan_from(
         (false, other) => other,
     };
 
-    // The vertex table: `key AS id`, then its other columns.
+    // The vertex table: `key AS id`, then its other columns. A key of
+    // several columns is `id` as a struct of them, and the table's columns
+    // follow as they are (but one named `id`, which the struct holds).
     let others: Vec<_> = vertex_schema
         .fields()
         .iter()
         .filter(|f| f.name() != &vertex_def.key)
+        .filter(|f| vertex_def.key_columns.is_empty() || f.name() != ID)
         .cloned()
         .collect();
-    let mut vertex_exprs = vec![cast_to(
+    let key = cast_to(
         Expr::Column(Column::new(Some(vertex_def.table.clone()), &vertex_def.key)),
         &key_type,
         &id_type,
-    )
-    .alias(ID)];
+    );
+    let key = match vertex_def.key_columns.as_slice() {
+        [] => key,
+        columns => super::composite::decode(
+            key,
+            super::composite::key_fields(&vertex_def.table, &vertex_schema, columns)?,
+        ),
+    };
+    let mut vertex_exprs = vec![key.alias(ID)];
     vertex_exprs.extend(
         others
             .iter()

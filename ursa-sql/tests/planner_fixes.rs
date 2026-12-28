@@ -652,3 +652,30 @@ async fn a_filter_on_a_group_key_is_still_moved_below_the_aggregate() {
     let aggregate = logical.find("Aggregate:").expect(&plan);
     assert!(aggregate < filter, "{plan}");
 }
+
+/// A field of a struct read from a subquery that gives a column a new value
+/// under its old name: DataFusion's `push_down_leaf_projections` read the
+/// field of the table's column instead, through the projection that
+/// redefines it, and refused the query (URSA-143).
+#[tokio::test]
+async fn a_field_of_a_column_a_subquery_redefines() {
+    let ctx = ursa_engine::new_session();
+    let table = "CREATE TABLE t AS SELECT * FROM (VALUES ({x: 'old'}, 'a', 1), ({x: 'older'}, 'b', 2)) v (s, id, n)";
+    rows(&ctx, table).await;
+    // The table's column has the field too.
+    let sql = "SELECT s['x'] FROM (SELECT named_struct('x', upper(s['x'])) AS s, n FROM t) q";
+    assert_eq!(sorted(&ctx, sql).await, ["OLD", "OLDER"]);
+    let sql = "SELECT q.s['x'], n FROM (SELECT named_struct('x', upper(s['x'])) AS s, n FROM t) q \
+               WHERE n < 2 ORDER BY n";
+    assert_eq!(rows(&ctx, sql).await, ["OLD 1"]);
+    let sql =
+        "SELECT s['x'], n FROM (SELECT CASE WHEN n > 0 THEN named_struct('x', upper(s['x'])) \
+               ELSE s END AS s, n FROM t) WHERE n < 2";
+    assert_eq!(rows(&ctx, sql).await, ["OLD 1"]);
+    // The column it read was no struct: "Cannot access field".
+    let sql = "SELECT id['x'], n FROM (SELECT named_struct('x', id) AS id, n FROM t) WHERE n < 2";
+    assert_eq!(rows(&ctx, sql).await, ["a 1"]);
+    // One that keeps its columns' names for the columns themselves is as before.
+    let sql = "SELECT s['x'] FROM (SELECT s, n FROM t) WHERE n > 1";
+    assert_eq!(rows(&ctx, sql).await, ["older"]);
+}

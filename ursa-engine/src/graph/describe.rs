@@ -51,7 +51,7 @@ pub fn show_graphs(state: &SessionState) -> Result<RecordBatch> {
                     None,
                     None,
                     Some(table_name(&graphs, &g, &v.table)),
-                    Some(v.key.clone()),
+                    Some(v.key_written()),
                 ]));
             }
             continue;
@@ -63,10 +63,10 @@ pub fn show_graphs(state: &SessionState) -> Result<RecordBatch> {
             rows.push(ok([
                 Some(g.name.clone()),
                 Some(table_name(&graphs, &g, &e.table)),
-                Some(e.source.clone()),
-                Some(e.destination.clone()),
+                Some(e.source_written()),
+                Some(e.destination_written()),
                 vertex.map(|v| table_name(&graphs, &g, &v.table)),
-                vertex.map(|v| v.key.clone()),
+                vertex.map(|v| v.key_written()),
             ]));
         }
     }
@@ -151,11 +151,15 @@ fn definition_rows(spec: &GraphSpec) -> Vec<[Option<String>; 5]> {
         None if spec.vertex_tables.len() == 1 => spec.vertex_tables.first(),
         None => None,
     };
+    let key = |columns: &[String]| match columns {
+        [] => None,
+        columns => Some(super::composite::written(columns)),
+    };
     if spec.edge_tables.is_empty() {
         return spec
             .vertex_tables
             .iter()
-            .map(|v| [None, None, None, Some(table(&v.table)), v.key.clone()])
+            .map(|v| [None, None, None, Some(table(&v.table)), key(&v.key)])
             .collect();
     }
     spec.edge_tables
@@ -166,10 +170,10 @@ fn definition_rows(spec: &GraphSpec) -> Vec<[Option<String>; 5]> {
                 vertex(e.source_vertex.as_ref()).or_else(|| vertex(e.destination_vertex.as_ref()));
             [
                 Some(table(&e.table)),
-                Some(e.source.clone()),
-                Some(e.destination.clone()),
+                Some(e.source_written()),
+                Some(e.destination_written()),
                 v.map(|v| table(&v.table)),
-                v.and_then(|v| v.key.clone()),
+                v.and_then(|v| key(&v.key)),
             ]
         })
         .collect()
@@ -206,7 +210,7 @@ pub async fn describe_graph(state: &SessionState, name: &str) -> Result<RecordBa
     let vertex_table = def
         .vertices
         .as_ref()
-        .map(|v| (table_name(&graphs, &graph, &v.table), &v.key));
+        .map(|v| (table_name(&graphs, &graph, &v.table), v.key_written()));
 
     let unreadable = |e: DataFusionError| {
         DataFusionError::Plan(format!(
@@ -219,24 +223,36 @@ pub async fn describe_graph(state: &SessionState, name: &str) -> Result<RecordBa
     for field in nodes.schema().fields() {
         let column = field.name();
         let (role, origin) = match (&vertex_table, column == ID) {
-            (Some((table, key)), true) => (Some("node id"), format!("{table}.{key}")),
+            (Some((table, key)), true) => (Some("node id"), origin(table, key)),
             (Some((table, _)), false) => (None, format!("{table}.{column}")),
             (None, _) => (
                 Some("node id"),
                 format!(
-                    "{edge_table}.{}, {edge_table}.{}",
-                    def.edges.source, def.edges.destination
+                    "{}, {}",
+                    origin(&edge_table, &def.edges.source_written()),
+                    origin(&edge_table, &def.edges.destination_written())
                 ),
             ),
         };
         rows.push(row(NODES, column, field.data_type(), role, origin));
     }
     let edges = edges_plan(state, &def).await.map_err(unreadable)?;
+    // A column of a key of several columns has the key's role.
+    let is = |column: &String, key: &String, columns: &[String]| {
+        column == key || columns.contains(column)
+    };
     for field in edges.schema().fields() {
         let column = field.name();
+        if super::composite::is_derived(column) {
+            continue;
+        }
         let role = match (
-            column == &def.edges.source,
-            column == &def.edges.destination,
+            is(column, &def.edges.source, &def.edges.source_columns),
+            is(
+                column,
+                &def.edges.destination,
+                &def.edges.destination_columns,
+            ),
         ) {
             (true, true) => Some("source, destination"),
             (true, false) => Some("source"),
@@ -253,6 +269,14 @@ pub async fn describe_graph(state: &SessionState, name: &str) -> Result<RecordBa
     }
 
     describe_batch(rows)
+}
+
+/// Where a key comes from: `table.column`, or `table.a, table.b`.
+fn origin(table: &str, key: &str) -> String {
+    key.split(", ")
+        .map(|c| format!("{table}.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// [`describe_graph`] for a graph with several element tables.
@@ -276,7 +300,11 @@ async fn describe_elements(
             .schema();
         let table = table_name(graphs, graph, &v.table);
         for field in schema.fields() {
-            let role = (field.name() == &v.key).then_some("key");
+            if super::composite::is_derived(field.name()) {
+                continue;
+            }
+            let role =
+                (field.name() == &v.key || v.key_columns.contains(field.name())).then_some("key");
             rows.push(row(
                 &v.name,
                 field.name(),
@@ -304,8 +332,14 @@ async fn describe_elements(
         );
         for field in schema.fields() {
             let column = field.name();
+            if super::composite::is_derived(column) {
+                continue;
+            }
             let both = format!("{source}, {destination}");
-            let role = match (column == &e.source, column == &e.destination) {
+            let role = match (
+                column == &e.source || e.source_columns.contains(column),
+                column == &e.destination || e.destination_columns.contains(column),
+            ) {
                 (true, true) => Some(both.as_str()),
                 (true, false) => Some(source.as_str()),
                 (false, true) => Some(destination.as_str()),

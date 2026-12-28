@@ -2769,7 +2769,7 @@ fn properties(
                 .fields()
                 .iter()
                 .map(|f| f.name().clone())
-                .filter(|c| !except.contains(c))
+                .filter(|c| !except.contains(c) && !super::composite::is_derived(c))
                 .map(|c| (c.clone(), c))
                 .collect(),
             Properties::Columns(columns) => columns.clone(),

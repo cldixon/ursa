@@ -2157,7 +2157,12 @@ pub(super) fn skipped_ids(function: &str, name: &str, graph: &str, n: usize) -> 
 /// three and the count: "hop(seeds =>): 5 ids are not nodes of graph 'pg':
 /// 97, 98, 99 and 2 more".
 pub(super) fn not_nodes(function: &str, name: &str, graph: &str, missing: &[String]) -> String {
-    match missing {
+    // A key of several columns is shown as its values, not as its text.
+    let missing: Vec<String> = missing
+        .iter()
+        .map(|id| super::composite::shown_id(id))
+        .collect();
+    match missing.as_slice() {
         [one] => format!("{function}({name} =>): {one} is not a node of graph '{graph}'"),
         _ => {
             let shown = missing[..missing.len().min(3)].join(", ");

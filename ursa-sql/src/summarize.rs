@@ -26,11 +26,12 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use datafusion::sql::parser::Statement as DFStatement;
 use datafusion::sql::sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, Ident, Query, TableFactor, Value, VisitorMut,
+    Expr, FunctionArg, FunctionArgExpr, Query, TableFactor, Value, VisitorMut,
 };
 use datafusion::sql::sqlparser::dialect::{Dialect, GenericDialect};
 use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+use ursa_engine::graph::composite::key_sql;
 use ursa_engine::graph::{self, PropertyGraph};
 
 use crate::duckdb::for_each_mut;
@@ -243,10 +244,6 @@ fn sql_literal(value: &ScalarValue) -> String {
     }
 }
 
-fn quote(name: &str) -> String {
-    Ident::with_quote('"', name).to_string()
-}
-
 fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
@@ -301,13 +298,13 @@ fn degrees(table: &str, key: &str, prefix: &str) -> String {
     )
 }
 
-/// The vertices of `vertex` (table, key) that no edge of `table` meets at
-/// `column`.
+/// The vertices of `vertex` (table, key of `v`) that no edge of `table`
+/// meets at `column` (of `e`).
 fn isolated(vertex: Option<(String, String)>, table: &str, column: &str, alias: &str) -> String {
     match vertex {
         Some((vertex_table, key)) => format!(
-            "(SELECT count(v.{key}) AS {alias} FROM {vertex_table} AS v \
-             LEFT JOIN {table} AS e ON v.{key} = e.{column} WHERE e.{column} IS NULL)"
+            "(SELECT count({key}) AS {alias} FROM {vertex_table} AS v \
+             LEFT JOIN {table} AS e ON {key} = {column} WHERE {column} IS NULL)"
         ),
         None => format!("(SELECT CAST(NULL AS BIGINT) AS {alias})"),
     }
@@ -326,7 +323,12 @@ fn summary_sql(graph: &PropertyGraph) -> String {
     }
     for e in &graph.edge_tables {
         let table = e.table.to_quoted_string();
-        let (source, destination) = (quote(&e.source), quote(&e.destination));
+        // A key of several columns is compared as one value (URSA-143).
+        let end = |of: Option<&str>, source: bool| match source {
+            true => key_sql(of, &e.source, &e.source_columns),
+            false => key_sql(of, &e.destination, &e.destination_columns),
+        };
+        let (source, destination) = (end(None, true), end(None, false));
         let vertex = |name: &Option<String>| {
             name.as_ref()
                 .and_then(|n| graph.vertex_tables.iter().find(|v| &v.name == n))
@@ -336,7 +338,10 @@ fn summary_sql(graph: &PropertyGraph) -> String {
             v.map(|v| literal(graph.spelled(&v.name)))
         };
         let key = |v: Option<&ursa_engine::graph::VertexTable>| {
-            v.map(|v| (v.table.to_quoted_string(), quote(&v.key)))
+            v.map(|v| {
+                let key = key_sql(Some("v"), &v.key, &v.key_columns);
+                (v.table.to_quoted_string(), key)
+            })
         };
         let (source_table, destination_table) = (spelled(from), spelled(to));
         let select = row(graph.spelled(&e.name), false, |c| match c {
@@ -365,8 +370,13 @@ fn summary_sql(graph: &PropertyGraph) -> String {
              CROSS JOIN {} AS isolated_to",
             degrees(&table, &destination, "in_"),
             degrees(&table, &source, "out_"),
-            isolated(key(from), &table, &source, "isolated_sources"),
-            isolated(key(to), &table, &destination, "isolated_destinations"),
+            isolated(key(from), &table, &end(Some("e"), true), "isolated_sources"),
+            isolated(
+                key(to),
+                &table,
+                &end(Some("e"), false),
+                "isolated_destinations"
+            ),
         ));
     }
     parts.join(" UNION ALL ")

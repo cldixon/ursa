@@ -128,19 +128,53 @@ LIMIT 3;
 
 The edge table must connect one vertex table to itself: `wrote`, from members to posts, is not a graph an algorithm can run on.
 
-Keys of more than one column, and properties that are expressions rather than columns, are not supported yet. Each is refused with a message, never read as something else:
+**A key can have several columns**, when one column does not name a row:
 
 ```sql
-CREATE PROPERTY GRAPH pairs
-  EDGE TABLES (ties SOURCE KEY (src, dst) DESTINATION KEY (dst));
+CREATE TABLE account AS
+  SELECT * FROM (VALUES ('north', 1, 'Ann'), ('north', 2, 'Bob'), ('west', 1, 'Cy')) v (bank, number, owner);
+CREATE TABLE transfer AS
+  SELECT * FROM (VALUES ('north', 1, 'north', 2, 10), ('north', 2, 'west', 1, 20))
+    v (from_bank, from_number, to_bank, to_number, amount);
+
+CREATE PROPERTY GRAPH bank
+  VERTEX TABLES (account KEY (bank, number))
+  EDGE TABLES (
+    transfer SOURCE KEY (from_bank, from_number) REFERENCES account (bank, number)
+             DESTINATION KEY (to_bank, to_number) REFERENCES account (bank, number)
+  );
+
+SELECT id, id['bank'] AS bank, hops
+FROM distances(bank, source => {bank: 'north', number: 1})
+ORDER BY hops;
 ```
 
 ```text
-Error: multi-column keys are not supported yet; KEY, SOURCE KEY, DESTINATION KEY and REFERENCES take one column
- --> <command>:2:36
+┌───────────────────────────────────────┬───────┬───────┐
+│                  id                   │ bank  │ hops  │
+│ Struct("bank": Utf8, "number": Int64) │ Utf8  │ Int64 │
+├───────────────────────────────────────┼───────┼───────┤
+│ {bank: north, number: 1}              │ north │     0 │
+│ {bank: north, number: 2}              │ north │     1 │
+│ {bank: west, number: 1}               │ west  │     2 │
+└───────────────────────────────────────┴───────┴───────┘
+```
+
+A node's id is then a struct with a field for each key column, wherever a single-column key gives the column's value: an algorithm's `id`, `bank.nodes`, `element_id(a)` and `vertices(p)` in a pattern. A node is given the same way, as `{bank: 'north', number: 1}`. Each key column is an integer or a string, and a row with a NULL in any of them is no node. The functions that take an edge table between two vertex tables (`bipartite_projection`, `bipartite_sets`, `max_matching`) do not take such keys yet.
+
+Properties that are expressions rather than columns are not supported yet. One is refused with a message, never read as something else:
+
+```sql
+CREATE PROPERTY GRAPH doubled
+  EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst) PROPERTIES (dst * 2 AS twice));
+```
+
+```text
+Error: a property that is not a column is not supported yet; compute it in a view, and list the view's column
+ --> <command>:2:76
   |
-2 |   EDGE TABLES (ties SOURCE KEY (src, dst) DESTINATION KEY (dst));
-  |                                    ^
+2 |   EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst) PROPERTIES (dst * 2 AS twice));
+  |                                                                            ^
 ```
 
 ## DROP PROPERTY GRAPH
@@ -161,14 +195,15 @@ SHOW GRAPHS;
 ```
 
 ```text
-┌────────┬────────────┬────────┬─────────────┬──────────────┬────────────┬────────┬────────┐
-│  name  │ edge_table │ source │ destination │ vertex_table │ vertex_key │ status │ reason │
-│  Utf8  │    Utf8    │  Utf8  │    Utf8     │     Utf8     │    Utf8    │  Utf8  │  Utf8  │
-├────────┼────────────┼────────┼─────────────┼──────────────┼────────────┼────────┼────────┤
-│ club   │ ties       │ src    │ dst         │ members      │ id         │ ok     │ NULL   │
-│ club   │ wrote      │ author │ post        │ members      │ id         │ ok     │ NULL   │
-│ karate │ ties       │ src    │ dst         │ members      │ id         │ ok     │ NULL   │
-└────────┴────────────┴────────┴─────────────┴──────────────┴────────────┴────────┴────────┘
+┌────────┬────────────┬────────────────────────┬────────────────────┬──────────────┬──────────────┬────────┬────────┐
+│  name  │ edge_table │         source         │    destination     │ vertex_table │  vertex_key  │ status │ reason │
+│  Utf8  │    Utf8    │          Utf8          │        Utf8        │     Utf8     │     Utf8     │  Utf8  │  Utf8  │
+├────────┼────────────┼────────────────────────┼────────────────────┼──────────────┼──────────────┼────────┼────────┤
+│ bank   │ transfer   │ from_bank, from_number │ to_bank, to_number │ account      │ bank, number │ ok     │ NULL   │
+│ club   │ ties       │ src                    │ dst                │ members      │ id           │ ok     │ NULL   │
+│ club   │ wrote      │ author                 │ post               │ members      │ id           │ ok     │ NULL   │
+│ karate │ ties       │ src                    │ dst                │ members      │ id           │ ok     │ NULL   │
+└────────┴────────────┴────────────────────────┴────────────────────┴──────────────┴──────────────┴────────┴────────┘
 ```
 
 `status` is `ok` for a graph you can use. A graph of the [database](/docs/database/database-file/) that could not be defined when the database was opened, because a file it reads was moved or deleted, is listed too, from its stored definition, with `status` `unavailable` and `reason` saying why and how to repair it: what the notice said when the database opened, and what using the graph says. A vertex key the definition leaves out is NULL for such a graph, since finding it needs the table. See [when a file is missing](/docs/database/database-file/#when-a-file-is-missing).

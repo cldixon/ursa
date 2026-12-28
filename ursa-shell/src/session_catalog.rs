@@ -124,7 +124,7 @@ pub(crate) fn graphs(ctx: &SessionContext) -> Vec<Value> {
             let vertices: Vec<Value> = g
                 .vertex_tables
                 .iter()
-                .map(|v| json!({"name": v.name, "table": v.table.to_string(), "key": v.key}))
+                .map(|v| json!({"name": v.name, "table": v.table.to_string(), "key": v.key_written()}))
                 .collect();
             let edges: Vec<Value> = g
                 .edge_tables
@@ -133,8 +133,8 @@ pub(crate) fn graphs(ctx: &SessionContext) -> Vec<Value> {
                     json!({
                         "name": e.name,
                         "table": e.table.to_string(),
-                        "source": e.source,
-                        "destination": e.destination,
+                        "source": e.source_written(),
+                        "destination": e.destination_written(),
                     })
                 })
                 .collect();

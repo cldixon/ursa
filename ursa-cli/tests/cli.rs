@@ -653,16 +653,16 @@ fn graphs_last_for_the_invocation() {
     assert!(e.contains("g.nodes"), "{e}");
     let e = err(ursa(&[
         "-c",
-        "CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src, x) DESTINATION KEY (dst))",
+        "CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst) PROPERTIES (x + 1 AS y))",
     ]));
     assert_eq!(
         e,
-        "Error: multi-column keys are not supported yet; KEY, SOURCE KEY, DESTINATION KEY and \
-         REFERENCES take one column\n \
-         --> <command>:1:58\n  \
+        "Error: a property that is not a column is not supported yet; compute it in a view, and \
+         list the view's column\n \
+         --> <command>:1:96\n  \
          |\n\
-         1 | CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src, x) DESTINATION KEY (dst))\n  \
-         |                                                          ^\n"
+         1 | CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst) PROPERTIES (x + 1 AS y))\n  \
+         |                                                                                                ^\n"
     );
 }
 

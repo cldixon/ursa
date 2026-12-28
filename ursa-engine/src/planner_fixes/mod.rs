@@ -21,6 +21,9 @@
 //!   column of it is used or its size is not known (URSA-231).
 //! - [`collected_join`]: a chain of joins built on one core each, because the
 //!   rows of a join were estimated at those of its smaller input (URSA-231).
+//! - [`leaf_projections`]: a struct's field read through a projection that
+//!   redefines the struct's column under its name, refused with "Cannot
+//!   access field" (URSA-143).
 //! - [`total_filter`]: a filter on a constant column moved below an aggregate
 //!   with no `GROUP BY`, which kept the row the filter drops (URSA-170).
 //! - [`stoppable`]: a cross join, or a join on any condition, that kept every
@@ -40,6 +43,7 @@ mod collected_join;
 mod cross_join;
 mod dependencies;
 mod filter_pushdown;
+mod leaf_projections;
 mod stoppable;
 mod subqueries;
 mod total_filter;
@@ -58,6 +62,11 @@ pub(crate) fn optimizer_rules(rules: &[Rule]) -> Vec<Rule> {
     for rule in rules {
         if rule.name() == cross_join::NAME {
             corrected.push(Arc::new(cross_join::EliminateCrossJoin));
+            continue;
+        }
+        if rule.name() == leaf_projections::NAME {
+            let rule = leaf_projections::PushDownLeafProjections(Arc::clone(rule));
+            corrected.push(Arc::new(rule));
             continue;
         }
         if rule.name() == total_filter::NAME {

@@ -43,6 +43,7 @@ use datafusion::sql::sqlparser::ast::BinaryOperator;
 
 /// Register DuckDB's names on `ctx`.
 pub(crate) fn register(ctx: &SessionContext) {
+    crate::graph::composite::register(ctx);
     let make_array = datafusion::functions_nested::make_array::make_array_udf();
     ctx.register_udf(make_array.as_ref().clone().with_aliases(["list_value"]));
     ctx.register_udf(ScalarUDF::from(Strftime::new()));
