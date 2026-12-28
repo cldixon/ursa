@@ -283,128 +283,18 @@ async fn the_database_and_its_files_move_together() {
     assert_eq!(catalog(&moved.join("club.ursa")), [MEMBERS, TIES, KARATE]);
 }
 
-/// The files of rows `club.ursa` stores.
-fn stored_files(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir.join("club.ursa.d/tables")) else {
-        return Vec::new();
-    };
-    let mut files: Vec<String> = entries
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    files.sort();
-    files
-}
-
 #[tokio::test]
-async fn create_table_as_stores_its_rows_in_the_database() {
-    let dir = karate_dir();
-    let path = dir.path().join("club.ursa");
-    let edges = dir.path().join("karate_edges.csv").display().to_string();
-    {
-        let ctx = open(&path).await;
-        ok(
-            &ctx,
-            &format!(
-                "CREATE TABLE ties AS SELECT * FROM '{edges}';
-                 CREATE PROPERTY GRAPH karate EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst))"
-            ),
-        )
-        .await;
-        assert_eq!(
-            ok(&ctx, "SELECT count(*) AS n FROM ties").await,
-            ["n", "78"]
-        );
-        // What the catalog keeps is a table over the rows' file.
-        let stored = catalog(&path);
-        let files = stored_files(dir.path());
-        assert_eq!(files.len(), 1, "{files:?}");
-        assert_eq!(
-            stored[0],
-            format!(
-                "CREATE EXTERNAL TABLE ties STORED AS PARQUET LOCATION 'club.ursa.d/tables/{}'",
-                files[0]
-            )
-        );
-        // The name is taken, unless the statement says what to do about it.
-        let e = err(&ctx, "CREATE TABLE ties AS SELECT 1 AS x").await;
-        assert_eq!(
-            e,
-            "table or view 'ties' already exists; CREATE OR REPLACE TABLE ties AS … replaces it"
-        );
-        ok(&ctx, "CREATE TABLE IF NOT EXISTS ties AS SELECT 1 AS x").await;
-        assert_eq!(stored_files(dir.path()), files);
-    }
-    // The source can go: the rows are the database's, in any later session.
-    std::fs::remove_file(dir.path().join("karate_edges.csv")).unwrap();
-    let ctx = open(&path).await;
-    assert_eq!(
-        ok(&ctx, "SELECT count(*) AS n FROM karate.edges").await,
-        ["n", "78"]
-    );
-    assert_eq!(
-        ok(&ctx, "SELECT max(degree) AS d FROM degree(karate)").await,
-        ["d", "16"]
-    );
-
-    // Replaced, the table has the new rows, the graph over it too, and the
-    // old rows' file is gone.
-    let before = stored_files(dir.path());
-    ok(
-        &ctx,
-        "CREATE OR REPLACE TABLE ties AS SELECT * FROM ties WHERE src < 5",
-    )
-    .await;
-    let after = stored_files(dir.path());
-    assert_eq!(after.len(), 1, "{after:?}");
-    assert_ne!(after, before);
-    let fewer = ok(&ctx, "SELECT count(*) AS n FROM ties").await;
-    assert_eq!(
-        ok(&ctx, "SELECT count(*) AS n FROM karate.edges").await,
-        fewer
-    );
-    assert_ne!(fewer, ["n", "78"]);
-
-    // A query of no rows still makes the table.
-    ok(
-        &ctx,
-        "CREATE TABLE none AS SELECT src, dst FROM ties WHERE false",
-    )
-    .await;
-    assert_eq!(ok(&ctx, "SELECT count(*) AS n FROM none").await, ["n", "0"]);
-    assert_eq!(
-        ok(&ctx, "SELECT src, dst FROM none").await,
-        Vec::<String>::new()
-    );
-
-    // Dropped, its rows go with it; a view of its name takes the file too.
-    ok(&ctx, "DROP TABLE none").await;
-    assert_eq!(stored_files(dir.path()), after);
-    ok(
-        &ctx,
-        "DROP PROPERTY GRAPH karate; CREATE OR REPLACE VIEW ties AS SELECT 1 AS x",
-    )
-    .await;
-    assert_eq!(stored_files(dir.path()), Vec::<String>::new());
-    assert_eq!(
-        catalog(&path),
-        ["CREATE OR REPLACE VIEW ties AS SELECT 1 AS x"]
-    );
-}
-
-#[tokio::test]
-async fn a_table_s_rows_do_not_change_in_a_database() {
+async fn tables_with_data_are_refused_in_a_database_only() {
     let dir = karate_dir();
     let ctx = open(&dir.path().join("club.ursa")).await;
-    let e = err(&ctx, "CREATE TABLE t (x INT)").await;
+    let e = err(&ctx, "CREATE TABLE t AS SELECT 1 AS x").await;
     assert_eq!(
         e,
-        "CREATE TABLE is not supported in a database file: a table's rows are stored once, by \
-         the query that makes it (CREATE TABLE t AS SELECT …), and do not change. To change \
-         them, replace the table (CREATE OR REPLACE TABLE t AS SELECT …); for rows that follow \
-         their source, define a view (CREATE VIEW t AS SELECT …)"
+        "CREATE TABLE … AS is not supported in a database file: version 1 of the .ursa file \
+         stores views, external tables and graphs, not tables with data. Define a view instead \
+         (CREATE VIEW t AS SELECT …), or write the rows to a file with COPY (SELECT …) TO \
+         't.parquet' and define a view over it (CREATE VIEW t AS SELECT * FROM 't.parquet')"
     );
-    let e = err(&ctx, "CREATE TABLE t (x BIGINT) AS SELECT 1 AS x").await;
-    assert!(e.contains("takes its columns from the query"), "{e}");
     let e = err(&ctx, "INSERT INTO t VALUES (1)").await;
     assert!(
         e.starts_with("INSERT is not supported in a database file"),

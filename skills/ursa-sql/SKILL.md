@@ -292,7 +292,7 @@ FROM hop(karate,
 
 ## Random graphs and null models
 
-From 0.17. Generators take no graph and return `(src, dst)` edges over nodes numbered from 0; every parameter is a named literal. Name the call as a view, with a seed, then define a graph (`CREATE TABLE ... AS` works too; in a database file from 0.19):
+From 0.17. Generators take no graph and return `(src, dst)` edges over nodes numbered from 0; every parameter is a named literal. Name the call as a view, with a seed, then define a graph (`CREATE TABLE ... AS` works too, but not in a database file):
 
 ```sql
 CREATE VIEW random_ties AS SELECT * FROM erdos_renyi(n => 34, m => 78, seed => 1);
@@ -357,7 +357,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 `ursa club.ursa` creates or opens a database. It keeps views, external tables and graphs, and the graph indexes Ursa builds. Rerunning a query in a new process loads the stored index instead of rebuilding it, and a changed source file is noticed and rebuilt.
 
 - Define each view and graph once per database, not before every query. Check `SHOW GRAPHS` first; use `CREATE OR REPLACE` to redefine.
-- From 0.19, `CREATE TABLE t AS SELECT ...` stores the query's rows once, as Parquet under `club.ursa.d/tables/`: use it to import a CSV a graph reads on every query. `CREATE OR REPLACE TABLE` and `DROP TABLE` replace and remove the rows. They do not change otherwise: `CREATE TABLE` without `AS`, `INSERT`, `UPDATE` and `DELETE` are refused. Before 0.19, write results with `COPY (SELECT ...) TO 'out.parquet'` and define a view over the file.
+- The file does not store rows. `CREATE TABLE ... AS`, `INSERT`, `UPDATE` and `DELETE` are refused. Write results with `COPY (SELECT ...) TO 'out.parquet'` and define a view over the file.
 - Relative paths are stored relative to the database's directory.
 - One writer at a time. Use `--readonly` to read a database another process has open. A read-only process stores no indexes, so run a big graph's first query without it.
 - Stored indexes are capped by `ursa.index_storage_limit`: by default 25% of the free space on the database's disk, rounded down to a multiple of 4GiB, at least 4GiB and at most 64GiB; `SHOW ursa.index_storage_limit` says the limit in effect, and `SHOW ursa.index_storage_limit VERBOSE` says why. `SET` lasts for the session, as in DuckDB, and is never stored in the database: pass it with `-init settings.sql` (or `~/.ursarc` for the shell) in every process that should obey it. Lowering it never removes stored indexes; it only stops new ones being stored.

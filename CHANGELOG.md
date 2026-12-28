@@ -21,15 +21,6 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   of any type; `skip => 2` leaves out the lines before the data, a title or a
   note, and a header is then the line after them. `skip` does not read
   compressed files yet, and says so.
-- **`CREATE TABLE … AS` in a database file** (URSA-36). `CREATE TABLE users
-  AS SELECT * FROM 'users.csv'` stores the query's rows once, as a Parquet
-  file in the database's own directory (`club.ursa.d/tables/`), so a graph
-  over a large CSV no longer reads the CSV again on every query. `CREATE OR
-  REPLACE TABLE` writes the new rows and removes the old, and `DROP TABLE`
-  removes them. The rows do not change otherwise: `CREATE TABLE` without
-  `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
-  say so. The catalog file keeps an external table over the rows' file, so
-  earlier versions of Ursa open the database too.
 - **A path variable over several edges** (URSA-34): `MATCH p =
   (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`, when
   each edge is a single edge. `vertices(p)` is the nodes' keys and `edges(p)`
