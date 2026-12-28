@@ -114,8 +114,8 @@ use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, To
 use super::id_batches::{concat_wide, id_error};
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
 use super::index::{
-    file_identities, fingerprint, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex,
-    IndexCache, IndexHeld, KeptEdges, Weights,
+    file_identities, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex, IndexCache,
+    IndexHeld, KeptEdges, Weights,
 };
 use super::kernels;
 use super::late_ids::IndexSlot;
@@ -126,6 +126,7 @@ use super::node::{
 use super::partition_split::PartitionRowsExec;
 use super::path_search::{self, PathSearchNode, Search};
 use super::pattern_expand::PatternExpandExec;
+use super::planned::{fingerprint, seen_through};
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::shared_search::SharedSearch;
@@ -206,11 +207,11 @@ impl ExtensionPlanner for GraphPlanner {
                 .ok_or_else(|| {
                     DataFusionError::Internal("a LATERAL graph call needs a session state".into())
                 })?;
-            return Ok(Some(Arc::new(super::apply::GraphApplyExec::try_new(
-                node,
-                Arc::clone(&physical_inputs[0]),
-                state,
-            )?)));
+            let input = Arc::clone(&physical_inputs[0]);
+            return super::apply_at_once::plan(node, input, state).map(Some);
+        }
+        if let Some(planned) = node.as_any().downcast_ref::<super::planned::Planned>() {
+            return planned.exec().map(Some);
         }
         if let Some(node) = node.as_any().downcast_ref::<GraphTraversalNode>() {
             let unique = unique(&node.graph, &node.source, &node.destination);
@@ -307,7 +308,12 @@ impl ExtensionPlanner for GraphPlanner {
             .downcast_ref::<datafusion::execution::context::SessionState>()
             .filter(|_| masks)
             .and_then(|state| {
-                Subgraph::of(logical_inputs[0], (source, destination), state).map(Arc::new)
+                Subgraph::of(
+                    seen_through(logical_inputs[0]),
+                    (source, destination),
+                    state,
+                )
+                .map(Arc::new)
             });
         Ok(Some(Arc::new(GraphAlgorithmExec::new(
             Shape {

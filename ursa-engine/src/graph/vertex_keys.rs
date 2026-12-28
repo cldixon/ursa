@@ -34,7 +34,8 @@
 //!
 //! Then the scan is the inner table's own plan. Otherwise the scan is that
 //! plan under a [`KeyCheckExec`], which counts the keys when the query runs,
-//! before its first row, and records the result in the session and, in a
+//! before its first row (in one pass that compares neighbours if the table is
+//! written in the order of its key, see [`in_order`]), and records the result in the session and, in a
 //! writable database, on disk. So `EXPLAIN` reads nothing, and a changed file
 //! (another size, modification time or e-tag) is counted again. Anything
 //! that does not read only files (an in-memory table, which `INSERT` can
@@ -46,7 +47,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use datafusion::arrow::array::{Array, Int64Array};
+use datafusion::arrow::array::{Array, ArrayRef, BooleanArray, Int64Array, UInt32Array};
+use datafusion::arrow::compute::kernels::cmp::lt;
+use datafusion::arrow::compute::take;
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::catalog::{ScanArgs, ScanResult, Session, TableProvider};
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -62,7 +65,8 @@ use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::execution_plan::CardinalityEffect;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    collect, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+    collect, DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
+    SendableRecordBatchStream,
 };
 use datafusion::prelude::{SessionConfig, SessionContext};
 use futures::TryStreamExt;
@@ -227,6 +231,11 @@ impl UniqueKeys {
             }
         }
 
+        let sorted = match can_be_in_order(&key_type) {
+            true => Some(state.create_physical_plan(&keys).await?),
+            false => None,
+        };
+
         // The smallest key more than one row has, read only for a refusal.
         let count_of = Expr::Column(Column::new_unqualified("rows"));
         let duplicate = rows
@@ -251,6 +260,7 @@ impl UniqueKeys {
                     key_type,
                     DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
                 ),
+                sorted,
                 counts,
                 duplicate,
                 checks,
@@ -338,6 +348,8 @@ struct Check {
     key: String,
     /// The key is a string.
     quoted: bool,
+    /// The keys, if they are of a type [`in_order`] compares.
+    sorted: Option<Arc<dyn ExecutionPlan>>,
     /// One row: the rows, the non-null keys and the distinct keys.
     counts: Arc<dyn ExecutionPlan>,
     /// The smallest key more than one row has.
@@ -360,9 +372,25 @@ impl Check {
             .map(|_| ())
     }
 
+    /// Record, in the session and the database, that the keys are one row each.
+    fn record(&self) {
+        if let (Some(checks), Some((fingerprint, files))) = (&self.checks, &self.identity) {
+            checks.record(fingerprint.clone(), files.clone());
+        }
+        if let Some((store, key)) = &self.stored {
+            store.record_keys_counted(key.clone());
+        }
+    }
+
     async fn count(&self, context: &Arc<TaskContext>) -> Result<()> {
         if let Some(checks) = &self.checks {
             checks.counts.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(sorted) = &self.sorted {
+            if in_order(sorted, context).await? {
+                self.record();
+                return Ok(());
+            }
         }
         let batches = collect(Arc::clone(&self.counts), Arc::clone(context)).await?;
         let value = |column: usize| -> u64 {
@@ -380,12 +408,7 @@ impl Check {
             duplicate: None,
         };
         if found.is_unique() {
-            if let (Some(checks), Some((fingerprint, files))) = (&self.checks, &self.identity) {
-                checks.record(fingerprint.clone(), files.clone());
-            }
-            if let Some((store, key)) = &self.stored {
-                store.record_keys_counted(key.clone());
-            }
+            self.record();
             return Ok(());
         }
         if found.duplicates > 0 {
@@ -406,6 +429,93 @@ impl Check {
             self.quoted,
         ))
     }
+}
+
+/// Whether [`in_order`] compares keys of type `t`: whole numbers and strings,
+/// whose order says which are equal.
+fn can_be_in_order(t: &DataType) -> bool {
+    t.is_integer() || t.is_string()
+}
+
+/// Whether the keys `plan` gives are each above the one before, in every
+/// partition, and no partition's overlap another's: then no two are equal,
+/// and none is NULL. A table written in the order of its key, as most are, is
+/// so found to have one row for each without a hash table of the keys. On any
+/// other, this stops at the first key out of order.
+async fn in_order(plan: &Arc<dyn ExecutionPlan>, context: &Arc<TaskContext>) -> Result<bool> {
+    let partitions = 0..plan.output_partitioning().partition_count();
+    let mut ranges = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut parts = tokio::task::JoinSet::new();
+        for partition in partitions {
+            parts.spawn(rising(plan.execute(partition, Arc::clone(context))?));
+        }
+        while let Some(part) = parts.join_next().await {
+            let part = part.map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)))??;
+            match part {
+                // The other partitions' tasks are dropped, and stop.
+                None => return Ok(false),
+                Some(ends) => ranges.extend(ends),
+            }
+        }
+    }
+    // The browser has one thread, and no tasks.
+    #[cfg(target_arch = "wasm32")]
+    for partition in partitions {
+        match rising(plan.execute(partition, Arc::clone(context))?).await? {
+            None => return Ok(false),
+            Some(ends) => ranges.extend(ends),
+        }
+    }
+    // Every range is below every other, or above it.
+    for (i, (first, last)) in ranges.iter().enumerate() {
+        for (other_first, other_last) in &ranges[i + 1..] {
+            if !all(&lt(last, other_first)?) && !all(&lt(other_last, first)?) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The first and the last of `keys`, each a column of one, if each is above
+/// the one before; `None` if one is not, or is NULL. (`None` within for no
+/// key at all.)
+async fn rising(
+    mut keys: SendableRecordBatchStream,
+) -> Result<Option<Option<(ArrayRef, ArrayRef)>>> {
+    let mut ends: Option<(ArrayRef, ArrayRef)> = None;
+    while let Some(batch) = keys.try_next().await? {
+        let keys = batch.column(0);
+        let n = keys.len();
+        if n == 0 {
+            continue;
+        }
+        if keys.null_count() > 0 {
+            return Ok(None);
+        }
+        if let Some((_, last)) = &ends {
+            if !all(&lt(last, &keys.slice(0, 1))?) {
+                return Ok(None);
+            }
+        }
+        if !all(&lt(&keys.slice(0, n - 1), &keys.slice(1, n - 1))?) {
+            return Ok(None);
+        }
+        let one = |row: usize| take(keys, &UInt32Array::from(vec![row as u32]), None);
+        let last = one(n - 1)?;
+        ends = Some(match ends {
+            Some((first, _)) => (first, last),
+            None => (one(0)?, last),
+        });
+    }
+    Ok(Some(ends))
+}
+
+/// Whether every value is true.
+fn all(values: &BooleanArray) -> bool {
+    values.true_count() == values.len()
 }
 
 /// A scan of a vertex table whose keys are not yet known to be one row each:
@@ -530,4 +640,49 @@ pub fn vertex_key_counts(ctx: &SessionContext) -> u64 {
         .get_extension::<KeyChecks>()
         .map(|c| c.counts.load(Ordering::Relaxed))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::array::StringArray;
+    use datafusion::arrow::datatypes::{Field, Schema};
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::datasource::memory::MemorySourceConfig;
+
+    /// [`in_order`] of partitions of batches of keys.
+    async fn found(partitions: Vec<Vec<ArrayRef>>) -> bool {
+        let t = partitions[0][0].data_type().clone();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", t, true)]));
+        let batch = |keys| RecordBatch::try_new(Arc::clone(&schema), vec![keys]).unwrap();
+        let partitions: Vec<Vec<RecordBatch>> = partitions
+            .into_iter()
+            .map(|p| p.into_iter().map(batch).collect())
+            .collect();
+        let plan = MemorySourceConfig::try_new_exec(&partitions, Arc::clone(&schema), None);
+        let plan: Arc<dyn ExecutionPlan> = plan.unwrap();
+        in_order(&plan, &Arc::new(TaskContext::default()))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn keys_in_order_are_told_from_keys_that_may_repeat() {
+        let ints = |v: &[i64]| Arc::new(Int64Array::from(v.to_vec())) as ArrayRef;
+        assert!(found(vec![vec![ints(&[1, 2, 5]), ints(&[]), ints(&[6])]]).await);
+        assert!(found(vec![vec![ints(&[7, 9])], vec![ints(&[1, 2])]]).await);
+        assert!(found(vec![vec![ints(&[])]]).await);
+        // Equal neighbours: within a batch, across two, across partitions.
+        assert!(!found(vec![vec![ints(&[1, 1])]]).await);
+        assert!(!found(vec![vec![ints(&[1, 2]), ints(&[2, 3])]]).await);
+        assert!(!found(vec![vec![ints(&[1, 2])], vec![ints(&[2, 3])]]).await);
+        // Ranges that overlap, and one within another.
+        assert!(!found(vec![vec![ints(&[1, 5])], vec![ints(&[2, 9])]]).await);
+        assert!(!found(vec![vec![ints(&[3])], vec![ints(&[1, 3, 4])]]).await);
+        let nulls = Arc::new(Int64Array::from(vec![Some(1), None])) as ArrayRef;
+        assert!(!found(vec![vec![nulls]]).await);
+        let names = |v: &[&str]| Arc::new(StringArray::from(v.to_vec())) as ArrayRef;
+        assert!(found(vec![vec![names(&["", "a", "b"])]]).await);
+        assert!(!found(vec![vec![names(&["b", "a"])]]).await);
+    }
 }

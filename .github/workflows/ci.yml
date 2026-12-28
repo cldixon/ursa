@@ -126,8 +126,23 @@ jobs:
       # The SQL engine (#232): the engine session, the parser, the shell, and
       # the `ursa` binary's integration tests (which read the bundled
       # datasets in datasets/).
-      - name: test engine + sql + shell + cli + wasm (natively)
-        run: cargo test -p ursa-engine -p ursa-sql -p ursa-shell -p ursa-cli -p ursa-wasm --locked
+      #
+      # The engine's tests run on their own, and their binaries are deleted
+      # before the others are built: built in one go, the engine's sixty and
+      # the rest filled the disk while still linking (signal 7, Bus error, in
+      # #708, which added no test file).
+      - name: test engine
+        run: cargo test -p ursa-engine --locked
+
+      - name: free disk (engine test binaries that have run)
+        run: |
+          df -h .
+          find target/debug/deps -maxdepth 1 -type f -executable -size +50M \
+            ! -name '*.so' ! -name '*.rlib' ! -name '*.rmeta' ! -name 'ursa-*' -delete
+          df -h .
+
+      - name: test sql + shell + cli + wasm (natively)
+        run: cargo test -p ursa-sql -p ursa-shell -p ursa-cli -p ursa-wasm --locked
 
       # The test binaries above have run and are not used again. The `ursa`
       # binary (`ursa-<hash>` under deps) is kept for the browser parity step,
