@@ -10,32 +10,6 @@
 # issue   the Linear issue it belongs to; "" when there is none that we know of
 
 [[gap]]
-id = "searched-path-in-a-longer-path"
-kind = "missing"
-issue = "URSA-34, item 1"
-title = "A path variable or selector on a path of several edges"
-queries = ["IC1", "IC3", "IC5", "IC6", "IC9", "IC10", "IC11", "BI10"]
-expect = "must be one edge between two nodes for now"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH p = ANY SHORTEST (a:person WHERE a.id = 4398046511333)-[:knows]->{1,3}(b:person)-[:lives_in]->(c:place)
-  COLUMNS (b.id, c.name, path_length(p) AS distance))
-"""
-
-[[gap]]
-id = "outer-reference"
-kind = "missing"
-issue = "URSA-141; URSA-34, item 2"
-title = "A GRAPH_TABLE cannot refer to a table beside it"
-queries = ["every query with a parameter", "BI19"]
-expect = "GRAPH_TABLE cannot refer to tables outside it yet"
-sql = """
-SELECT * FROM params, LATERAL GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id = params.ic8_person)-[:knows]->(b:person)
-  COLUMNS (b.id))
-"""
-
-[[gap]]
 id = "group-variable-aggregate"
 kind = "missing"
 issue = "URSA-34, item 3"

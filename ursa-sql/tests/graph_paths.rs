@@ -348,8 +348,8 @@ async fn refusals() {
             "has no upper bound, so its walks are endless",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person)-[k:knows]->{1,2}(b)-[:knows]->(c) COLUMNS (a.id))",
-            "must be one edge between two nodes for now",
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = TRAIL (a:person)-[k:knows]->{1,2}(b)-[:knows]->(c) COLUMNS (a.id))",
+            "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet",
         ),
         (
             "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[s:studyat]->{1,2}(b) COLUMNS (a.id))",
@@ -744,10 +744,183 @@ async fn a_path_variable_over_several_single_edges() {
             "'b' names a path and another variable",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
-            "must be one edge between two nodes for now",
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ACYCLIC (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
+            "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet",
         ),
     ] {
         assert_contains(&err(&ctx, sql).await, expected);
     }
+}
+
+/// A selector over a path of several edges keeps, per pair of the path's
+/// first and last nodes, the shortest of the whole path (URSA-34).
+#[tokio::test]
+async fn a_selector_over_several_edges() {
+    let ctx = students().await;
+    let path = "(a:person WHERE a.id = 0)-[k:knows]->*(b:person)-[s:studyat]->(c:school)";
+    // Daniel studies at VU himself; UVA is one acquaintance away, by two.
+    let sql = format!(
+        "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST {path} \
+         COLUMNS (c.name, path_length(p), vertices(p), edges(p))) ORDER BY 1"
+    );
+    assert_eq!(
+        rows(&ctx, &sql).await,
+        ["UVA|2|[0, 2, 1]|[1, 2]", "VU|1|[0, 0]|[0]"]
+    );
+    let sql = format!(
+        "SELECT * FROM GRAPH_TABLE (pg MATCH p = ALL SHORTEST {path} \
+         COLUMNS (c.name, b.id, path_length(p), vertices(p), edges(p))) ORDER BY 1, 2"
+    );
+    assert_eq!(
+        rows(&ctx, &sql).await,
+        [
+            "UVA|2|2|[0, 2, 1]|[1, 2]",
+            "UVA|3|2|[0, 3, 1]|[2, 3]",
+            "VU|0|1|[0, 0]|[0]"
+        ]
+    );
+    // The same rows as the shortest of every path, counted outside.
+    let all = "SELECT name, min(n) FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 0)\
+               -[k:knows]->{0,4}(b:person)-[s:studyat]->(c:school) \
+               COLUMNS (c.name, path_length(p) AS n)) GROUP BY name ORDER BY 1";
+    assert_eq!(rows(&ctx, all).await, ["UVA|2", "VU|1"]);
+    // Without a variable, from every node, and written the other way round.
+    let sql = "SELECT id, count(*) FROM GRAPH_TABLE (pg MATCH ANY SHORTEST \
+               (a:person)-[k:knows]->*(b:person)-[s:studyat]->(c:school) COLUMNS (a.id, c.name)) \
+               GROUP BY id ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["0|2", "1|2", "2|2", "3|2", "4|2"]);
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST \
+               (c:school)<-[s:studyat]-(b:person)<-[k:knows]-*(a:person WHERE a.id = 0) \
+               COLUMNS (c.name, vertices(p) AS v)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["UVA|[1, 2, 0]", "VU|[0, 0]"]);
+    // Single edges only: one of the paths of two edges per pair of ends.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person)-[:knows]->(b)-[:knows]->(c) \
+               WHERE a.id = 0 COLUMNS (c.id AS c, vertices(p) AS v)) ORDER BY 1";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["0|[0, 3, 0]", "2|[0, 1, 2]", "3|[0, 1, 3]"]
+    );
+    // Two searched edges, and the two shortest.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = SHORTEST 2 (a:person WHERE a.id = 4)-[:knows]->+(b)\
+               -[:knows]->+(c:person WHERE c.id = 1) COLUMNS (b.id, path_length(p) AS n, vertices(p) AS v)) \
+               ORDER BY 1";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["0|3|[4, 3, 0, 1]", "3|3|[4, 3, 0, 1]"]
+    );
+    // KEEP is the selector before the path.
+    let sql = format!(
+        "SELECT * FROM GRAPH_TABLE (pg MATCH {path} KEEP ANY SHORTEST COLUMNS (c.name)) ORDER BY 1"
+    );
+    assert_eq!(rows(&ctx, &sql).await, ["UVA", "VU"]);
+
+    for (sql, expected) in [
+        (
+            format!("SELECT * FROM GRAPH_TABLE (pg MATCH ANY SHORTEST {path}, (c)<-[:studyat]-(d) COLUMNS (d.id))"),
+            "ANY SHORTEST over a path of several edges must be the only path of the MATCH for now",
+        ),
+        (
+            format!("SELECT * FROM GRAPH_TABLE (pg MATCH ANY SHORTEST {path} WHERE b.id > 1 COLUMNS (c.name))"),
+            "the condition after the pattern reads 'b', inside a path of several edges with ANY SHORTEST",
+        ),
+        (
+            format!("SELECT * FROM GRAPH_TABLE (pg MATCH p = ALL SHORTEST {path} WHERE path_length(p) > 1 COLUMNS (c.name))"),
+            "the condition after the pattern reads 'p', inside a path of several edges with ALL SHORTEST",
+        ),
+        (
+            format!("SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST {path} COLUMNS (element_id(p)))"),
+            "element_id(p) of a path of several edges is not supported yet",
+        ),
+    ] {
+        assert_contains(&err(&ctx, &sql).await, expected);
+    }
+}
+
+/// A path variable on a path with a quantified edge among others: every
+/// walk, read from its parts (URSA-34).
+#[tokio::test]
+async fn a_path_variable_over_a_quantified_edge_and_others() {
+    let ctx = students().await;
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[k:knows]->{1,2}(b:person)\
+               -[s:studyat]->(c:school) WHERE path_length(p) < 4 \
+               COLUMNS (c.name, b.id, path_length(p) AS n, vertices(p) AS v, edges(p) AS e)) ORDER BY 1, 2";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["UVA|3|2|[4, 3, 1]|[7, 3]", "VU|0|3|[4, 3, 0, 0]|[7, 3, 0]"]
+    );
+    // Beside another path.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[k:knows]->{1,2}(b:person)\
+               -[s:studyat]->(c:school), (c)<-[:studyat]-(d:person WHERE d.id = 1) \
+               COLUMNS (path_length(p) AS n, d.name))";
+    assert_eq!(rows(&ctx, sql).await, ["3|Tavneet"]);
+}
+
+/// `KEEP` over several paths is the selector before each (URSA-34).
+#[tokio::test]
+async fn keep_over_several_paths() {
+    let ctx = students().await;
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 0)-[k:knows]->*(b:person), \
+               (b)-[s:studyat]->(c:school) KEEP ANY SHORTEST COLUMNS (b.id, c.name)) ORDER BY 1";
+    let written = "SELECT * FROM GRAPH_TABLE (pg MATCH ANY SHORTEST (a:person WHERE a.id = 0)-[k:knows]->*(b:person), \
+                   ANY SHORTEST (b)-[s:studyat]->(c:school) COLUMNS (b.id, c.name)) ORDER BY 1";
+    let expected = ["0|VU", "1|VU", "2|UVA", "3|UVA"];
+    assert_eq!(rows(&ctx, sql).await, expected);
+    assert_eq!(rows(&ctx, written).await, expected);
+}
+
+/// `LATERAL GRAPH_TABLE` reads the tables before it: a match per row
+/// (URSA-34, URSA-141).
+#[tokio::test]
+async fn a_lateral_graph_table() {
+    let ctx = students().await;
+    let sql = "SELECT s.name, g.b FROM student s, LATERAL GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->(b:person) \
+               WHERE a.id = s.id COLUMNS (b.id AS b)) g ORDER BY s.id, 2";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "Daniel|1",
+            "Daniel|2",
+            "Daniel|3",
+            "Tavneet|2",
+            "Tavneet|3",
+            "Gabor|3",
+            "Peter|0",
+            "David|3"
+        ]
+    );
+    // A search from the row's node: the search starts there, once per row.
+    let sql = "SELECT s.id, g.* FROM student s, LATERAL GRAPH_TABLE (pg MATCH p = ANY SHORTEST \
+               (a:person WHERE a.id = s.id)-[k:knows]->*(b:person WHERE b.id = 0) \
+               COLUMNS (path_length(p) AS n, vertices(p) AS v)) g ORDER BY 1";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "0|0|[0]",
+            "1|2|[1, 3, 0]",
+            "2|2|[2, 3, 0]",
+            "3|1|[3, 0]",
+            "4|2|[4, 3, 0]"
+        ]
+    );
+    // The row's values in COLUMNS, a path of several edges, and a parameter
+    // table of one row, as a query with parameters is written.
+    let sql = "WITH params AS (SELECT 0 AS person, 'UVA' AS school) \
+               SELECT g.* FROM params, LATERAL GRAPH_TABLE (pg MATCH p = ANY SHORTEST \
+               (a:person WHERE a.id = params.person)-[k:knows]->*(b:person)-[s:studyat]->\
+               (c:school WHERE c.name = params.school) \
+               COLUMNS (params.school AS wanted, c.name, path_length(p) AS n)) g";
+    assert_eq!(rows(&ctx, sql).await, ["UVA|UVA|2"]);
+    // LEFT JOIN LATERAL keeps a row without a match.
+    let sql = "SELECT s.id, g.b FROM student s LEFT JOIN LATERAL GRAPH_TABLE (pg MATCH \
+               (a:person WHERE a.id = s.id)-[k:knows]->(b:person WHERE b.id = 0) COLUMNS (b.id AS b)) g \
+               ON true ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["0|", "1|", "2|", "3|0", "4|"]);
+    let explain = ok(
+        &ctx,
+        "EXPLAIN SELECT * FROM student s, LATERAL GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->(b:person) \
+         WHERE a.id = s.id COLUMNS (b.id AS b))",
+    )
+    .await;
+    assert_contains(&explain, "GraphApplyExec: Inner join, for each (s.id)");
 }

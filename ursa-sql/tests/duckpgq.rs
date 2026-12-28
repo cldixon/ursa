@@ -470,20 +470,29 @@ async fn duckpgq_setup_runs_as_a_no_op_with_a_notice() {
 }
 
 #[tokio::test]
-async fn lateral_graph_table_with_an_outer_reference_is_refused() {
+async fn a_lateral_graph_table_reads_the_table_before_it() {
     let ctx = graphs().await;
-    // URSA-141: this form used to reach DataFusion's physical planner.
-    let message = err(
+    // URSA-141: this form used to reach DataFusion's physical planner, and
+    // was then refused; it is a match per row (URSA-34).
+    let rows = ok(
         &ctx,
         "SELECT p.id, g.b FROM Student p, LATERAL (FROM GRAPH_TABLE (pg MATCH \
          (a:Person)-[k:knows]->(b:Person) WHERE a.id = p.id COLUMNS (b.id AS b))) g",
     )
     .await;
-    assert_eq!(
-        message,
-        "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it yet, so LATERAL is not \
-         supported; join on its output columns instead"
-    );
+    let joined = ok(
+        &ctx,
+        "SELECT a AS id, b FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) \
+         COLUMNS (a.id AS a, b.id AS b))",
+    )
+    .await;
+    let sorted = |table: &str| {
+        let mut lines: Vec<String> = table.lines().map(str::to_string).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(&rows), sorted(&joined));
+    assert_eq!(rows.lines().count(), 8 + 4, "eight rows:\n{rows}");
     // A LATERAL subquery whose GRAPH_TABLE reads nothing outside it runs.
     ok(
         &ctx,

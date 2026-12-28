@@ -243,7 +243,9 @@ A selector, after `p =`, says which of a pair of nodes' paths to keep:
 | `SHORTEST k`, or `ANY k` | the `k` shortest paths |
 | `ALL SHORTEST` | every path as short as the shortest |
 
-`KEEP` after a pattern of one path says the same: `MATCH p = (a)-[e]-*(b) KEEP ANY SHORTEST` is `MATCH p = ANY SHORTEST (a)-[e]-*(b)`, and `KEEP TRAIL` is a path mode, as below. `ONE ROW PER MATCH`, what a `GRAPH_TABLE` returns anyway, is accepted.
+`KEEP` after the pattern says the same, for each of its paths: `MATCH p = (a)-[e]-*(b) KEEP ANY SHORTEST` is `MATCH p = ANY SHORTEST (a)-[e]-*(b)`, and `KEEP TRAIL` is a path mode, as below. `ONE ROW PER MATCH`, what a `GRAPH_TABLE` returns anyway, is accepted.
+
+A path can have several edges, quantified or not, and the selector is then about the whole of it: `MATCH p = ANY SHORTEST (a)-[k:knows]->*(b)-[s:studies_at]->(c)` keeps one shortest path for each `a` and `c`, not for each `b` on the way. `path_length(p)`, `vertices(p)` and `edges(p)` are of the whole path. For the shortest way to each `b` and then its edges, write two paths: `MATCH ANY SHORTEST (a)-[k:knows]->*(b), (b)-[s:studies_at]->(c)`. A condition after such a pattern can read its first and last nodes; one on a node in between goes in the node, `(b WHERE …)`, and is read before the shortest is chosen.
 
 When several paths are as short, they are ordered by their edges' rows in the edge table: the path whose first edge comes first, then its second, and so on. `ANY SHORTEST` keeps the first, so the same query always picks the same path.
 
@@ -355,16 +357,40 @@ Either way, the rows are the same.
 
 **Keep large vertex tables in Parquet.** A query that reads a vertex table's properties scans it, and a gzipped CSV file is read whole on every scan; a Parquet file reads only the columns asked for, and can skip the rest. `COPY (SELECT * FROM 'nodes.csv.gz') TO 'nodes.parquet'` converts one.
 
+## Reading the tables before it
+
+`LATERAL GRAPH_TABLE` may read the tables before it in the `FROM`, in its conditions and in `COLUMNS`. The pattern is then matched once for each row of them, which is how a query takes its parameters from a table:
+
+```sql
+WITH params AS (SELECT 0 AS member, 2 AS hops)
+SELECT g.*
+FROM params, LATERAL GRAPH_TABLE (karate
+  MATCH p = ANY SHORTEST (a WHERE a.id = params.member)-[e]-*(b WHERE b.id = 26)
+  COLUMNS (path_length(p) AS n, path_length(p) <= params.hops AS near)
+) g;
+```
+
+```text
+┌───────┬─────────┐
+│   n   │  near   │
+│ Int64 │ Boolean │
+├───────┼─────────┤
+│     3 │ false   │
+└───────┴─────────┘
+```
+
+`LEFT JOIN LATERAL GRAPH_TABLE (…) ON true` keeps a row with no match. Without the word `LATERAL`, a name from outside the pattern is taken for a misspelled variable. A search runs once for each distinct row, so this is for a few rows, not for a join of two large tables: for that, return the pattern's columns and join on them.
+
 ## What is not supported yet
 
 These are refused with a message:
 
-- a path variable, selector or path mode on a path of more than one edge, and `KEEP` on a pattern of several paths;
+- a path mode on a path of more than one edge; a selector on one beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` (use `edges(p)`), and aggregates in `COLUMNS` (aggregate outside: `SELECT count(*) FROM GRAPH_TABLE (…)`);
 - a quantified edge between two vertex tables, and a quantified edge (or the edge of a path with a variable, selector or mode) that can be a row of several edge tables: give it a label;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
 - `ONE ROW PER VERTEX` and `ONE ROW PER STEP`: return `vertices(p)` or `edges(p)` and `unnest` them;
-- a pattern that refers to a table outside the `GRAPH_TABLE`, with `LATERAL` or by a column of another table in the `FROM`: join on the `GRAPH_TABLE`'s columns instead;
+- a pattern that reads a table before it in the `FROM` without `LATERAL` (see above);
 - `SAME` and `ALL_DIFFERENT` on edges.
 
 Cypher's forms inside a pattern are refused with the SQL/PGQ to write: a property map, `(a:person {name: 'Ann'})`, is `(a:person WHERE a.name = 'Ann')`, and a range, `-[e*1..3]->`, is `-[e]->{1,3}`.

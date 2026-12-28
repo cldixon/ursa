@@ -528,6 +528,10 @@ async fn the_pattern_matching_page_examples() {
          \"label\":\"ties\",\"max\":null,\"min\":1,\"to\":\"b\"}]"
             .to_string(),
         format!("steps:\n{search}"),
+        // LATERAL: the pattern's description comes through the join.
+        "n:\nnear:\nursa.pattern = [{\"directed\":false,\"edge\":\"e\",\"from\":\"a\",\
+         \"label\":\"ties\",\"max\":null,\"min\":0,\"path\":\"p\",\"to\":\"b\"}]"
+            .to_string(),
     ];
     let mut expected = expected.iter();
     for block in sql_blocks("site/drafts/docs/graphs/pattern-matching.md") {

@@ -668,23 +668,21 @@ fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
         }
     }
     if let Some((selector, mode)) = keep {
-        let [path] = paths.as_mut_slice() else {
-            return pattern_err(
-                "KEEP over several path patterns is not supported yet; put the selector or path mode before each path, as MATCH ANY SHORTEST (a)-[e]->*(b), TRAIL (c)-[f]->*(d)",
-            );
-        };
-        if (selector != Selector::All && path.selector != Selector::All)
-            || (mode != Mode::Walk && path.mode != Mode::Walk)
-        {
-            return pattern_err(
-                "the path has a selector or path mode both before it and in KEEP; write it once",
-            );
-        }
-        if selector != Selector::All {
-            path.selector = selector;
-        }
-        if mode != Mode::Walk {
-            path.mode = mode;
+        // KEEP is the selector or mode written before every path.
+        for path in &mut paths {
+            if (selector != Selector::All && path.selector != Selector::All)
+                || (mode != Mode::Walk && path.mode != Mode::Walk)
+            {
+                return pattern_err(
+                    "the path has a selector or path mode both before it and in KEEP; write it once",
+                );
+            }
+            if selector != Selector::All {
+                path.selector = selector;
+            }
+            if mode != Mode::Walk {
+                path.mode = mode;
+            }
         }
     }
     let columns = if t.is_word(0, "COLUMNS") {
@@ -2093,7 +2091,7 @@ fn lower_one(
         }
         if whole && edges.len() > 1 {
             return pattern_err(
-                "a path of several edges takes a path variable when each is one edge, as p = (a)-[e]->(b)-[f]->(c); a path with a quantified edge and a path variable, ANY/ALL SHORTEST or a path mode must be one edge between two nodes for now, as p = ANY SHORTEST (a)-[e]->*(b)",
+                "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet; a path with a mode must be one edge between two nodes for now, as p = TRAIL (a)-[e]->*(b). A path variable and ANY/ALL SHORTEST go on a path of several edges",
             );
         }
         if whole && edges.is_empty() {
@@ -3108,10 +3106,6 @@ mod tests {
             (Selector::All, Mode::Walk, None)
         );
         for (body, expected) in [
-            (
-                "g MATCH (a)-[e]->*(b), (b)-[f]->*(c) KEEP ANY SHORTEST COLUMNS (a.id)",
-                "KEEP over several path patterns is not supported yet",
-            ),
             (
                 "g MATCH ANY SHORTEST (a)-[e]->*(b) KEEP ANY SHORTEST COLUMNS (a.id)",
                 "both before it and in KEEP",

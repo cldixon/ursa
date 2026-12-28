@@ -8,6 +8,8 @@
 //! ```
 //!
 //! "Close each hub in turn" is a call per row whose arguments read that row.
+//! A `LATERAL GRAPH_TABLE (…)` whose pattern reads the tables before it is
+//! the same: a match per row (URSA-34).
 //! DataFusion plans the lateral side as a subquery whose outer references
 //! (`h.id`) it cannot pull out of a graph node, so it cannot turn the join
 //! into a plain one. [`GraphApplyRule`], an analyzer rule, finds such a join
@@ -97,7 +99,10 @@ impl GraphApplyNode {
         let _ = self.template.apply(|node| {
             if let LogicalPlan::Extension(Extension { node }) = node {
                 let any = node.as_any();
-                if any.is::<GraphAlgorithmNode>() || any.is::<GraphTraversalNode>() {
+                if any.is::<GraphAlgorithmNode>()
+                    || any.is::<GraphTraversalNode>()
+                    || any.is::<super::schema_metadata::SchemaMetadataNode>()
+                {
                     call = format!("{}", Displayed(node.as_ref()));
                     return Ok(TreeNodeRecursion::Stop);
                 }
@@ -310,7 +315,10 @@ pub(crate) fn holds_graph_node(plan: &LogicalPlan) -> bool {
                 let _ = s.subquery.apply(|inner| {
                     if let LogicalPlan::Extension(Extension { node }) = inner {
                         let any = node.as_any();
-                        if any.is::<GraphAlgorithmNode>() || any.is::<GraphTraversalNode>() {
+                        if any.is::<GraphAlgorithmNode>()
+                            || any.is::<GraphTraversalNode>()
+                            || any.is::<super::schema_metadata::SchemaMetadataNode>()
+                        {
                             found = true;
                             return Ok(TreeNodeRecursion::Stop);
                         }

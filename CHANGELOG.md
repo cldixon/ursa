@@ -42,6 +42,25 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **`LATERAL GRAPH_TABLE` reads the tables before it** (URSA-34,
+  URSA-141). `FROM params, LATERAL GRAPH_TABLE (g MATCH (a WHERE a.id =
+  params.person)-[e]->(b) COLUMNS (b.id))` matches the pattern once for each
+  distinct row of `params`, in conditions and in `COLUMNS`, so a query can
+  take its parameters from a table; a search then starts from that row's
+  node. `LEFT JOIN LATERAL GRAPH_TABLE (…) ON true` keeps a row without a
+  match, and a `LATERAL (FROM GRAPH_TABLE (…))` subquery works the same
+  way. Before, each was refused. Without the word `LATERAL`, a name from
+  outside the pattern is still refused, and the message now says to add it.
+- **Selectors and path variables on a path of several edges** (URSA-34).
+  `MATCH p = ANY SHORTEST (a)-[k:knows]->*(b)-[s:studies_at]->(c)` keeps,
+  for each `a` and `c`, one shortest path of the whole pattern; `ALL
+  SHORTEST`, `SHORTEST k` and `ANY` work the same way, with any number of
+  quantified and single edges. A path variable alone goes on such a path
+  too, `p = (a)-[k]->{1,2}(b)-[s]->(c)`: `path_length(p)`, `vertices(p)` and
+  `edges(p)` are of the whole path. `KEEP` after several paths is the
+  selector before each of them. Still refused: a path mode on a path of
+  several edges, a selector on one beside other paths in the `MATCH`, and a
+  condition after the pattern that reads a node inside one.
 - **A path variable over several edges** (URSA-34): `MATCH p =
   (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`, when
   each edge is a single edge. `vertices(p)` is the nodes' keys and `edges(p)`
