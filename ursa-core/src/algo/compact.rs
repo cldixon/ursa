@@ -21,8 +21,13 @@ const LEAST_NODES: usize = 200;
 /// The nodes read to find the middle and the radius.
 const SAMPLE: usize = 1 << 14;
 
-/// Draw in what lies far out. `mass` is each node's weight in finding the
+/// Draw in what lies far out of positions centered on the origin, as
+/// `layout_fa2` returns them. `mass` is each node's weight in finding the
 /// middle: its degree + 1.
+///
+/// Positions as a layout holds them ([`crate::algo::Fa2Multilevel::positions`])
+/// are centered first ([`crate::algo::center`]), or their bits are not those
+/// `layout_fa2(g, compact => true)` returns.
 pub fn compact_layout(x: &mut [f32], y: &mut [f32], mass: &[f32]) {
     let n = x.len();
     if n < LEAST_NODES {

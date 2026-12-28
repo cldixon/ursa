@@ -35,8 +35,9 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   which `a` or `.graph detail off` still draws.
 - **The graph view colours a graph by its communities** where the query says
   no `COLOR BY`: on a drawing of 200 nodes or more, each of the eight largest
-  communities (Louvain) has a colour, named in the legend by its largest
-  node. A graph with no communities to speak of keeps one colour.
+  communities (Louvain) has a colour, and a node's tooltip names its
+  community by the largest node in it. A graph with no communities to speak
+  of, or with most of it outside those eight, keeps one colour.
 - **`layout_fa2(g, compact => true)`** draws in what lies far out, as the
   graph view now does, so that a few long arms do not leave the rest of the
   picture in a corner. Positions saved with it are the graph view's own; the

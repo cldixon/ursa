@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use ursa_core::algo::fa2_seed_positions;
 use ursa_core::algo::{
-    compact_layout, fa2_grow, layout_layers, layout_rings, Fa2Multilevel, Fa2Params, Fa2State,
-    LayersParams, MultilevelParams, RingsParams, WarmParams,
+    center, compact_layout, fa2_grow, layout_layers, layout_rings, Fa2Multilevel, Fa2Params,
+    Fa2State, LayersParams, MultilevelParams, RingsParams, WarmParams,
 };
 use ursa_core::topology::UndirectedCsr;
 
@@ -717,6 +717,7 @@ impl LiveLayout {
                 let (mut x, mut y) = (x.to_vec(), y.to_vec());
                 // From here on the nodes are where they were shown.
                 if std::mem::take(&mut self.compact) {
+                    center(&mut x, &mut y);
                     compact_layout(&mut x, &mut y, &degree_mass(&self.adjacency));
                 }
                 // The masses are the grown graph's, set below.
@@ -1061,11 +1062,13 @@ impl LiveLayout {
 
     /// [`LiveLayout::positions`], with what lies far out drawn in; `None`
     /// if that is off ([`LiveLayout::set_compact`]), when they are shown as
-    /// they are.
+    /// they are. At the layout's end they are what
+    /// `layout_fa2(g, compact => true)` returns, to the bit.
     pub fn compact_positions(&self) -> Option<(Vec<f32>, Vec<f32>)> {
         self.compact.then(|| {
             let (x, y) = self.positions();
             let (mut x, mut y) = (x.to_vec(), y.to_vec());
+            center(&mut x, &mut y);
             compact_layout(&mut x, &mut y, &degree_mass(&self.adjacency));
             (x, y)
         })

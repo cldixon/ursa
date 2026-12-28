@@ -673,8 +673,10 @@ static assets and an R2 bucket.
       200 nodes or more with no groups and no fixed layout, the graph's
       communities: the layout worker finds them after its first positions
       (`{type: "communities", of}`), and `graph-communities.js` (no DOM, no
-      wasm) names each by its largest node for the legend and the tooltip.
-      A graph that does not fall into communities keeps the plain colour. A
+      wasm) names each by its largest node for the tooltip; the legend is for
+      the colours a query asked for. A graph that does not fall into
+      communities, or whose eight largest hold less than half of it, keeps the
+      plain colour. A
       node added by a step takes a neighbour's.
     - **Its shape** is the layout's with what lies far out drawn in
       (`Layout.setCompact`), so that a few long arms do not leave the rest in

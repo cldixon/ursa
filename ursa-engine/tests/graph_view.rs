@@ -1608,7 +1608,7 @@ async fn the_edge_cap_is_a_setting_and_its_refusal_names_it() {
 /// graph's index. Node for node, by id, the positions are the same bits.
 #[tokio::test]
 async fn saved_positions_are_the_live_layouts_end_state() {
-    use ursa_core::algo::{Fa2Multilevel, MultilevelParams};
+    use ursa_core::algo::{compact_layout, Fa2Multilevel, MultilevelParams};
     use ursa_core::topology::UndirectedCsr;
 
     let ctx = new_session();
@@ -1640,12 +1640,26 @@ async fn saved_positions_are_the_live_layouts_end_state() {
     while !layout.is_done() {
         layout.step(&adjacency, 7.0);
     }
-    let (x, y) = layout.into_positions();
-    let mut ended: Vec<(String, u32, u32)> = ids(&live)
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.to_string(), x[i].to_bits(), y[i].to_bits()))
+    let (mut x, mut y) = layout.into_positions();
+    let ended = |x: &[f32], y: &[f32]| {
+        let bits = |(i, id): (usize, &_)| (format!("{id}"), x[i].to_bits(), y[i].to_bits());
+        let mut ended: Vec<(String, u32, u32)> = ids(&live).iter().enumerate().map(bits).collect();
+        ended.sort();
+        ended
+    };
+    assert_eq!(placed(&saved), ended(&x, &y));
+
+    // And drawn in, as a view shows it.
+    run(
+        &ctx,
+        "CREATE TABLE near AS SELECT * FROM layout_fa2(ringed, compact => true)",
+    )
+    .await;
+    let near = draw(&ctx, "ringed POSITIONS (SELECT * FROM near)", None).await;
+    let mass: Vec<f32> = (0..r.n_nodes() as u32)
+        .map(|v| adjacency.degree(v) as f32 + 1.0)
         .collect();
-    ended.sort();
-    assert_eq!(placed(&saved), ended);
+    compact_layout(&mut x, &mut y, &mass);
+    assert_eq!(placed(&near), ended(&x, &y));
+    assert_ne!(placed(&near), placed(&saved));
 }

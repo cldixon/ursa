@@ -2226,6 +2226,15 @@ impl View {
         self.prepare(device, queue);
         let (n, m) = self.budgeted();
         let total = total_units(n, m);
+        // A field that is all there already costs next to nothing, and
+        // says nothing of what a frame of edges would.
+        let there = self.field_alone()
+            && self.held_camera().is_some_and(|from| {
+                (self.renderer.field()).is_some_and(|f| f.covers(&from, &self.camera))
+            });
+        if !there {
+            self.budget.settle();
+        }
         let mut frame = self.budget.frame(now_ms, total);
         if frame.moving {
             self.stop_refining();
@@ -2235,15 +2244,11 @@ impl View {
                 true => self.held_camera(),
                 false => None,
             };
-            // A field that is all there already costs next to nothing, and
-            // says nothing of what a frame of edges would.
-            self.field.free = under.is_some_and(|from| {
-                self.field_alone()
-                    && (self.renderer.field()).is_some_and(|f| f.covers(&from, &self.camera))
-            });
+            self.field.free = there && under.is_some();
             let how = self.some_of(device, queue, nodes, edges, under);
             return Planned { frame, how };
         }
+        self.budget.settle();
         // At rest: the arrowheads of the edges in view, before anything
         // that shows them is drawn.
         self.arrows_in_view(device, queue);
@@ -2705,7 +2710,11 @@ impl View {
 
     /// The last moving frame ([`View::draw_frame`]) cost `ms`.
     pub fn frame_cost(&mut self, ms: f64) {
-        if !self.field.free {
+        if self.field.free {
+            self.budget.observe_free(ms);
+        } else if self.field_alone() {
+            self.budget.observe_ahead(ms);
+        } else {
             self.budget.observe(ms);
         }
     }

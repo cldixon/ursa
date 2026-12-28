@@ -6,9 +6,14 @@ use ursa_core::topology::{Topology, UndirectedCsr};
 /// A graph falls into communities from this modularity up.
 const LEAST_MODULARITY: f64 = 0.3;
 
+/// The communities that get a colour hold this share of the edges' ends, or
+/// none does: most of the drawing would be the grey of the others.
+const LEAST_COLORED: f64 = 0.5;
+
 /// Each node's community, for colours: the `most` largest of Louvain's
 /// numbered by size from 0, and `most` for any other. `None` for a graph
-/// that does not fall into communities, whose colours would say nothing.
+/// that does not fall into communities, or into many small ones, whose
+/// colours would say nothing.
 pub fn colors(adj: &UndirectedCsr, most: usize) -> Option<Vec<u32>> {
     let n = adj.offsets.len() - 1;
     let (mut src, mut dst) = (Vec::new(), Vec::new());
@@ -46,6 +51,10 @@ pub fn colors(adj: &UndirectedCsr, most: usize) -> Option<Vec<u32>> {
     }
     let mut largest: Vec<u32> = (0..found as u32).collect();
     largest.sort_unstable_by_key(|&c| (std::cmp::Reverse(volume[c as usize]), c));
+    let colored: u64 = largest.iter().take(most).map(|&c| volume[c as usize]).sum();
+    if (colored as f64) < LEAST_COLORED * all {
+        return None;
+    }
     let mut color = vec![most as u32; found];
     for (i, &c) in largest.iter().take(most).enumerate() {
         if size[c as usize] > 1 {
@@ -82,6 +91,24 @@ mod tests {
         let c = colors(&adj, 3).expect("cliques are communities");
         let of = |i: usize| c[first[i] as usize + 1];
         assert_eq!([of(0), of(1), of(2), of(3)], [2, 0, 3, 1]);
+    }
+
+    #[test]
+    fn many_small_communities_are_not_told_apart() {
+        // Forty triangles in a ring: three communities are little of it.
+        let triangle = |t: u32| {
+            [
+                (3 * t, 3 * t + 1),
+                (3 * t + 1, 3 * t + 2),
+                (3 * t, 3 * t + 2),
+            ]
+        };
+        let edges = (0..40).flat_map(triangle);
+        let ring = (0..40).map(|t| (3 * t, 3 * ((t + 1) % 40)));
+        let (src, dst): (Vec<u32>, Vec<u32>) = edges.chain(ring).unzip();
+        let adj = UndirectedCsr::from_edges(120, &src, &dst);
+        assert_eq!(colors(&adj, 3), None);
+        assert!(colors(&adj, 40).is_some());
     }
 
     #[test]

@@ -32,9 +32,15 @@
 //!   budget goes back, the tries get finer down to 4%, and then rarer (every
 //!   30 frames, then 60, … up to 480). Under a steady load the budget moves
 //!   by 4%, with one late frame for each try.
-//! - A budget that held and now misses twice running is too much for what
-//!   is drawn now (the user zoomed in; something else took the GPU): it is
-//!   cut in proportion to the cost. Once is a hiccup, and changes nothing.
+//! - A budget that held and now misses twice within [`SOON`] frames is too
+//!   much for what is drawn now (the user zoomed in; something else took the
+//!   GPU): it is cut in proportion to the cost. Once is a hiccup, and changes
+//!   nothing. The two need not be running: a GPU that works behind the page
+//!   and takes one and a half periods a frame shows as one late frame in two.
+//!
+//! - A larger prefix that was kept and misses within [`SOON`] frames of that
+//!   was too much, though it took the GPU until now to be late with it: the
+//!   budget goes back to what it was, as for a try that misses.
 //!
 //! A frame fits if it costs no more than [`TARGET_MS`], or, where the
 //! display's period is longer than that, 1.3 periods (22 ms at 60 Hz: one
@@ -43,6 +49,14 @@
 //! software renderer takes 20 to 30 ms to show a canvas with next to
 //! nothing on it, and draws 170 nodes and 512 edges of a million while it
 //! moves.
+//!
+//! # Frames that draw next to nothing
+//!
+//! A field of dots counts its edges in one frame and shows that count moved
+//! in the next few ([`crate::field`]). A GPU works behind the page, so a
+//! count that is too much for it makes one of *those* frames late, not its
+//! own. Its cost is held ([`FrameBudget::observe_ahead`]) until the next
+//! count or [`BEHIND`] of them, and is the longest of these frames'.
 //!
 //! A new view starts at [`FIRST_UNITS`] and doubles its budget every frame
 //! that fits, until one does not: a million edges by the seventh frame, if
@@ -62,6 +76,11 @@ pub const MIN_UNITS: usize = 1 << 10;
 pub const NODE_UNITS: usize = 3;
 /// How many frames a larger prefix must fit for before it is kept.
 pub const HOLD: u32 = 3;
+/// How many frames after a count of the field's edges can be late for it.
+pub const BEHIND: u32 = 3;
+/// How soon after a miss a second one says the budget is too large, in
+/// frames.
+pub const SOON: u32 = 16;
 /// How many frame costs the p95 is over.
 pub const WINDOW: usize = 120;
 
@@ -126,11 +145,14 @@ pub struct FrameBudget {
     narrowing: bool,
     /// No frame has missed yet: the budget doubles every frame.
     starting: bool,
+    /// The prefix before the last try that was kept, and for how many more
+    /// frames a miss goes back to it.
+    before: Option<(f64, u32)>,
     /// Frames to fit before the next try, and how many have.
     patience: u32,
     fitted: u32,
-    /// The held prefix missed on the last frame.
-    struck: bool,
+    /// The held prefix missed lately: how many more frames that counts for.
+    struck: u32,
     /// The display's refresh period: 60 Hz's, or shorter once three frames
     /// running were shorter (one short reading is the clock's jitter).
     period: f64,
@@ -141,6 +163,9 @@ pub struct FrameBudget {
     moved: bool,
     /// The prefix the last moving frame drew, of how many edges.
     drawn: (usize, usize),
+    /// The cost of a frame the GPU may still be drawing, and how many that
+    /// drew next to nothing have come since.
+    ahead: Option<(f64, u32)>,
     /// The last [`WINDOW`] costs.
     costs: Vec<f32>,
     observed: usize,
@@ -162,12 +187,14 @@ impl FrameBudget {
             starting: true,
             patience: 0,
             fitted: 0,
-            struck: false,
+            struck: 0,
+            before: None,
             period: PERIOD_MS,
             short: (0.0, 0),
             last_move: f64::NEG_INFINITY,
             moved: false,
             drawn: (0, 0),
+            ahead: None,
             costs: Vec::new(),
             observed: 0,
         }
@@ -216,6 +243,34 @@ impl FrameBudget {
         TARGET_MS.max(1.3 * self.period)
     }
 
+    /// The last moving frame cost `cost_ms`, and the next ones may draw next
+    /// to nothing: what it cost the GPU may show in theirs
+    /// ([`FrameBudget::observe_free`]).
+    pub fn observe_ahead(&mut self, cost_ms: f64) {
+        self.settle();
+        self.ahead = Some((cost_ms, 0));
+    }
+
+    /// The last moving frame drew next to nothing, and cost `cost_ms`: the
+    /// GPU was late with the frame before, if anything.
+    pub fn observe_free(&mut self, cost_ms: f64) {
+        if let Some((cost, frames)) = &mut self.ahead {
+            *cost = cost.max(cost_ms);
+            *frames += 1;
+            if *frames >= BEHIND {
+                self.settle();
+            }
+        }
+    }
+
+    /// Observe the cost that is held ([`FrameBudget::observe_ahead`]), if
+    /// there is one: before the next frame that costs anything.
+    pub fn settle(&mut self) {
+        if let Some((cost, _)) = self.ahead.take() {
+            self.observe(cost);
+        }
+    }
+
     /// The last moving frame cost `cost_ms`: from its start to when the
     /// next frame could start.
     pub fn observe(&mut self, cost_ms: f64) {
@@ -251,6 +306,7 @@ impl FrameBudget {
                 if held + 1 < hold {
                     self.trying = Some((k, held + 1));
                 } else {
+                    self.before = (!self.starting).then_some((self.fits, SOON));
                     self.fits = k;
                     if !self.narrowing && !self.starting {
                         self.step = (2.0 * self.step).min(BOLD);
@@ -259,26 +315,23 @@ impl FrameBudget {
                 }
             }
             // The try missed: back, and finer; once fine, rarer.
-            (Some(_), false) => {
-                self.narrowing = true;
-                if self.step > FINE {
-                    self.step = (self.step / 2.0).max(FINE);
-                    self.fitted = self.patience;
-                } else {
-                    self.patience = (2 * self.patience).clamp(PATIENCE, MAX_PATIENCE);
-                    self.fitted = 0;
-                }
-            }
+            (Some(_), false) => self.missed_a_try(),
             (None, true) => {
-                self.struck = false;
+                self.before = (self.before.take())
+                    .filter(|&(_, left)| left > 1)
+                    .map(|(k, left)| (k, left - 1));
+                self.struck = self.struck.saturating_sub(1);
                 self.fitted = self.fitted.saturating_add(1);
             }
-            // What fitted does not: once is a hiccup, twice is the load.
+            // What fitted does not: once is a hiccup, twice soon is the load.
             (None, false) => {
-                if std::mem::replace(&mut self.struck, true) {
+                if let Some((k, _)) = self.before.take() {
+                    self.fits = k;
+                    self.missed_a_try();
+                } else if std::mem::replace(&mut self.struck, SOON) > 0 {
                     let cut = (0.95 * self.limit_ms() / cost_ms).clamp(0.25, 0.93);
                     self.fits = (drawn as f64 * cut).max(MIN_UNITS as f64);
-                    self.struck = false;
+                    self.struck = 0;
                     self.step = FINE;
                     self.narrowing = false;
                     self.patience = PATIENCE;
@@ -287,7 +340,7 @@ impl FrameBudget {
             }
         }
         // Time for a try, if there is more to draw.
-        if self.trying.is_none() && !self.struck && !all && self.fitted >= self.patience {
+        if self.trying.is_none() && self.struck == 0 && !all && self.fitted >= self.patience {
             if self.step <= FINE && self.narrowing {
                 // The fine tries start again, and may get bolder.
                 self.narrowing = false;
@@ -297,6 +350,18 @@ impl FrameBudget {
         if all {
             // Everything is drawn: nothing larger to try, or to remember.
             self.fits = self.fits.min(edges.max(MIN_UNITS) as f64);
+        }
+    }
+
+    /// A larger prefix does not fit: finer tries, and once fine, rarer.
+    fn missed_a_try(&mut self) {
+        self.narrowing = true;
+        if self.step > FINE {
+            self.step = (self.step / 2.0).max(FINE);
+            self.fitted = self.patience;
+        } else {
+            self.patience = (2 * self.patience).clamp(PATIENCE, MAX_PATIENCE);
+            self.fitted = 0;
         }
     }
 
@@ -516,6 +581,60 @@ mod tests {
         let ks = run(&mut budget, device, M, 400);
         let best = device.fits(budget.limit_ms(), M) as f64;
         assert!(ks[300] as f64 >= 0.85 * best, "{} of {best}", ks[300]);
+    }
+
+    /// A GPU that works behind the page, one and a half periods a frame at
+    /// what fitted before: every other frame is late, never two running.
+    #[test]
+    fn every_other_frame_late_is_a_load() {
+        let edges = 1_000_000;
+        let mut budget = FrameBudget::new();
+        let mut behind = 0.0;
+        let mut late = 0;
+        for i in 0..600 {
+            budget.moved();
+            let units = budget.frame(8.3 * f64::from(i), edges).units;
+            // A period, until the GPU is two frames behind.
+            behind += units as f64 / edges as f64 * 14.5 - 8.3;
+            let missed = behind > 16.6;
+            if missed {
+                behind -= 8.3;
+            }
+            behind = behind.max(0.0);
+            late += u32::from(missed && i > 60);
+            budget.observe(if missed { 16.6 } else { 8.3 });
+        }
+        // 108 were, when only two running were a load.
+        assert!(late <= 40, "{late} of 540 frames were late");
+    }
+
+    /// A field of dots on a GPU that works behind the page: one frame in
+    /// four counts edges, and the frame after it is the late one.
+    #[test]
+    fn a_count_pays_for_the_frame_it_makes_late() {
+        let (fits, edges) = (300_000, 1_000_000);
+        let mut budget = FrameBudget::new();
+        let mut late = Vec::new();
+        for i in 0..400 {
+            budget.moved();
+            let counts = i % 4 == 0;
+            if counts {
+                budget.settle();
+            }
+            let frame = budget.frame(8.0 * f64::from(i), edges);
+            match i % 4 {
+                0 => budget.observe_ahead(8.3),
+                1 if frame.units > fits => {
+                    late.push(i);
+                    budget.observe_free(24.9);
+                }
+                _ => budget.observe_free(8.3),
+            }
+        }
+        let k = budget.prefix(edges);
+        assert!((fits / 2..=fits * 11 / 10).contains(&k), "{k}");
+        // It found that early, and tries more only now and then.
+        assert!(late.iter().filter(|&&i| i > 100).count() <= 8, "{late:?}");
     }
 
     #[test]

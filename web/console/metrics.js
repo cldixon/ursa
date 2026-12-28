@@ -109,7 +109,8 @@ function histogram(degree, removed) {
 
 /** Each category's shown nodes, in the legend's order (its colours are by it), or null. */
 function categoriesOf(drawing, result) {
-  if (!drawing.colorBy || drawing.grouped) return null;
+  // (The communities the view coloured by itself are no column's.)
+  if (!drawing.colorBy || drawing.colorFound || drawing.grouped) return null;
   const column = result.nodes.columns.find((c) => c.name === result.encodings.color_by);
   const sizes = Array.from({ length: column.dict.length }, (_, i) => ({ name: column.dict.get(i), nodes: 0, color: i < 8 ? i : null }));
   let missing = 0;

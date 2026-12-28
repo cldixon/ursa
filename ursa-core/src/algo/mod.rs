@@ -181,7 +181,7 @@ pub use laplacian::{
     algebraic_connectivity, fiedler, AlgebraicConnectivity, Fiedler, SpectralParams,
 };
 pub use layout::{
-    fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
+    center, fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
 };
 pub use leiden::{leiden, LeidenObjective};
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};

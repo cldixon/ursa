@@ -173,7 +173,8 @@ Two more things make a layout a drawing. Both are the layout worker's:
 - **`Layout.communities(8)`** gives each node's community for `colorBy`:
   Louvain's, on the layout's own adjacency, the eight largest numbered by
   size and the rest 8 ("other"); `undefined` below a modularity of 0.3, where
-  the graph does not fall into any and colours would say nothing.
+  the graph does not fall into any, and where those eight hold less than half
+  of the edges' ends: colours would say nothing.
 
 ## The frame budget
 

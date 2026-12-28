@@ -2923,7 +2923,7 @@ function renderLegend(legend, graph) {
       list.append(li);
     }
     parts.push(list);
-  } else if (graph.color) {
+  } else if (graph.color && !graph.colorFound) {
     const head = el("span", "color-head");
     head.append("colour: ", el("span", "key", graph.colorBy));
     parts.push(head);
@@ -3259,16 +3259,18 @@ export function degreeAt(slot) {
 /**
  * What the drawing's sizes and colours mean, for a host that says it itself:
  * {nodes, edges, size, weight, color, colors: [{swatch, label, count}]}, the
- * columns' names or null, and each colour's swatch class (graph-pane.css).
+ * columns' names or null, and each colour's swatch class (graph-pane.css). The
+ * communities the view found and coloured itself are not in it.
  * Null with nothing drawn.
  */
 export function legendOf() {
   if (!current) return null;
   const { graph, nodes, edges } = current;
-  const colors = graph.color ? graph.colorLabels.map((label, i) => ({ swatch: `c${i}`, label, count: graph.colorCounts[i] })) : [];
+  const asked = graph.color && !graph.colorFound;
+  const colors = asked ? graph.colorLabels.map((label, i) => ({ swatch: `c${i}`, label, count: graph.colorCounts[i] })) : [];
   const others = (graph.colorOther ?? 0) + (graph.colorMissing ?? 0);
-  if (graph.color && others) colors.push({ swatch: "other", label: graph.colorOther ? "Other" : "No value", count: others });
-  return { nodes, edges, size: graph.size ? graph.sizeBy : null, weight: graph.weight ? graph.weightBy : null, color: graph.color ? graph.colorBy : null, colors };
+  if (asked && others) colors.push({ swatch: "other", label: graph.colorOther ? "Other" : "No value", count: others });
+  return { nodes, edges, size: graph.size ? graph.sizeBy : null, weight: graph.weight ? graph.weightBy : null, color: asked ? graph.colorBy : null, colors };
 }
 
 function fieldOf(view) {

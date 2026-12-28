@@ -1,14 +1,15 @@
 // The colours of a drawing that has none of its own: the communities its
 // graph falls into, which the layout worker finds (Louvain's, over the edges
 // drawn). Each is named by its largest node, "Denver (DEN)", as a number
-// would say nothing. A drawing with COLOR BY, or groups, keeps its own.
+// would say nothing; its tooltip says it. The legend does not: nobody asked for
+// these, and a drawing with COLOR BY, or groups, keeps its own.
 //
 // No DOM and no wasm in it: tests/graph-communities.test.ts runs it on the
 // server.
 
 /** A drawing of fewer nodes has no communities coloured: it is read node by node. */
 export const LEAST_NODES = 200;
-/** What the legend and a node's tooltip call them. */
+/** What a node's tooltip calls them. */
 export const COMMUNITY = "community";
 /** A node of no community told apart. */
 const OTHER = 8;
@@ -34,7 +35,7 @@ export function communityOf(graph, of) {
   return color;
 }
 
-/** `graph` (graph-data.js's drawing) coloured by the communities `of`, legend and all, unless it has colours already. */
+/** `graph` (graph-data.js's drawing) coloured by the communities `of`, names and all, unless it has colours already. */
 export function coloursOf(graph, of, degree) {
   if (graph.color || graph.grouped) return graph;
   const color = communityOf(graph, of);
@@ -51,6 +52,7 @@ export function coloursOf(graph, of, degree) {
   // The numbers are by size already, so none is skipped but by what is hidden.
   const last = largest.findLastIndex((i) => i >= 0) + 1;
   graph.colorBy = COMMUNITY;
+  graph.colorFound = true;
   graph.color = color;
   graph.colorLabels = largest.slice(0, last).map((i) => (i < 0 ? "none shown" : (graph.nameOf(i) ?? String(graph.ids.get(i)))));
   graph.colorCounts = counts.slice(0, last);
