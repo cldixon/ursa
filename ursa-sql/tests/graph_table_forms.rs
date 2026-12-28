@@ -427,17 +427,31 @@ async fn keep_on_one_path_is_its_prefix_form() {
             "{keep}"
         );
     }
-    assert_contains(
-        &err(
+    // Over several paths, KEEP is the selector before each (URSA-34).
+    let columns = "COLUMNS (c.id AS c, a.id AS a, b.id AS b)";
+    assert_eq!(
+        ok(
             &ctx,
-            &pg(
-                "(a:Person)-[k:knows]->*(b:Person), (c:Person)-[l:knows]->*(a) KEEP ANY SHORTEST \
-                 COLUMNS (a.id)",
+            &format!(
+                "{} ORDER BY 1, 2, 3",
+                pg(&format!(
+                    "(a:Person)-[k:knows]->*(b:Person), (c:Person)-[l:knows]->*(a) \
+                     KEEP ANY SHORTEST {columns}"
+                ))
             ),
         )
         .await,
-        "KEEP over several path patterns is not supported yet; put the selector or path mode \
-         before each path",
+        ok(
+            &ctx,
+            &format!(
+                "{} ORDER BY 1, 2, 3",
+                pg(&format!(
+                    "ANY SHORTEST (a:Person)-[k:knows]->*(b:Person), \
+                     ANY SHORTEST (c:Person)-[l:knows]->*(a) {columns}"
+                ))
+            ),
+        )
+        .await,
     );
 }
 
@@ -480,18 +494,17 @@ async fn path_features_not_supported_yet_say_what_to_write() {
     ] {
         assert_contains(&err(&ctx, &pg(&rest)).await, expected);
     }
-    // A table outside the GRAPH_TABLE.
-    for sql in [
-        "SELECT * FROM Student s, LATERAL GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) \
-         WHERE a.id = s.id COLUMNS (b.id))",
-        "SELECT * FROM Student s, GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) \
-         WHERE a.id = s.id COLUMNS (b.id))",
-    ] {
-        assert_contains(
-            &err(&ctx, sql).await,
-            "GRAPH_TABLE cannot refer to tables outside it yet",
-        );
-    }
+    // A table outside the GRAPH_TABLE is read with LATERAL.
+    assert_contains(
+        &err(
+            &ctx,
+            "SELECT * FROM Student s, GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) \
+             WHERE a.id = s.id COLUMNS (b.id))",
+        )
+        .await,
+        "'s' is not a variable of the pattern; its variables are a, b, k. To read a table before \
+         it in the FROM, write LATERAL GRAPH_TABLE (…)",
+    );
     // With the table named outside, the subquery runs (as documented).
     ok(
         &ctx,

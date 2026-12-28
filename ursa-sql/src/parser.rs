@@ -855,8 +855,8 @@ mod tests {
         else {
             panic!("not a CREATE PROPERTY GRAPH")
         };
-        assert_eq!(g.edges[0].source.key.as_ref().unwrap().value, "from");
-        assert_eq!(g.edges[0].destination.key.as_ref().unwrap().value, "to");
+        assert_eq!(g.edges[0].source.key[0].value, "from");
+        assert_eq!(g.edges[0].destination.key[0].value, "to");
     }
 
     /// #328: syntax errors name a place in the user's text, not in the text

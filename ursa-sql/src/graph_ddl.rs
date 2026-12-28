@@ -71,7 +71,7 @@ pub(crate) fn graph_def(statement: CreatePropertyGraph, normalize: bool) -> Resu
             labels: labels(v.labels, &element, &normalizer),
             name: element,
             table,
-            key: v.key.map(|k| normalizer.normalize(k)),
+            key: v.key.into_iter().map(|k| normalizer.normalize(k)).collect(),
         });
     }
     let mut edge_tables = Vec::new();
@@ -90,8 +90,10 @@ pub(crate) fn graph_def(statement: CreatePropertyGraph, normalize: bool) -> Resu
                 labels: labels(e.labels, &element, &normalizer),
                 name: element,
                 table,
-                source,
-                destination,
+                source: source.0,
+                destination: destination.0,
+                source_columns: source.1,
+                destination_columns: destination.1,
                 source_vertex,
                 destination_vertex,
             },
@@ -164,16 +166,19 @@ fn labels(labels: Vec<LabelDef>, element: &str, normalizer: &IdentNormalizer) ->
         .collect()
 }
 
-/// The endpoint column, the vertex table (element name) its `REFERENCES`
-/// names, and the column it references, if it names one (`REFERENCES v`
-/// without a column references `v`'s key, which the engine resolves).
+/// The endpoint's column (or its columns, when it has several: the engine
+/// then derives one from them), the vertex table (element name) its
+/// `REFERENCES` names, and the columns it references, if it names any
+/// (`REFERENCES v` without a column references `v`'s key, which the engine
+/// resolves).
+#[allow(clippy::type_complexity)]
 fn endpoint(
     endpoint: EndpointDef,
     vertices: &[VertexSpec],
     normalize: bool,
-) -> Result<(String, Option<String>, Option<String>)> {
+) -> Result<((String, Vec<String>), Option<String>, Vec<String>)> {
     let normalizer = IdentNormalizer::new(normalize);
-    let Some(key) = endpoint.key else {
+    if endpoint.key.is_empty() {
         // Resolved from the foreign keys before this, in a session.
         return Err(DataFusionError::Plan(
             "SOURCE or DESTINATION without KEY takes its key from the edge table's foreign key, \
@@ -181,13 +186,24 @@ fn endpoint(
              vertex_table (key)"
                 .into(),
         ));
+    }
+    let mut key: Vec<String> = endpoint
+        .key
+        .into_iter()
+        .map(|k| normalizer.normalize(k))
+        .collect();
+    let key = match key.len() {
+        1 => (key.remove(0), Vec::new()),
+        _ => (String::new(), key),
     };
-    let key = normalizer.normalize(key);
     let Some(References { table, column }) = endpoint.references else {
-        return Ok((key, None, None));
+        return Ok((key, None, Vec::new()));
     };
     let referenced = object_name_to_table_reference(table, normalize)?;
-    let column = column.map(|c| normalizer.normalize(c));
+    let column: Vec<String> = column
+        .into_iter()
+        .map(|c| normalizer.normalize(c))
+        .collect();
     // A vertex table by its element name, else by its table's name.
     let vertex = vertices
         .iter()

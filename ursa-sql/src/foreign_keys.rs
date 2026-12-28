@@ -147,7 +147,7 @@ pub(crate) fn resolve(ctx: &SessionContext, graph: &mut CreatePropertyGraph) -> 
     if !graph
         .edges
         .iter()
-        .any(|e| e.source.key.is_none() || e.destination.key.is_none())
+        .any(|e| e.source.key.is_empty() || e.destination.key.is_empty())
     {
         return Ok(());
     }
@@ -158,12 +158,15 @@ pub(crate) fn resolve(ctx: &SessionContext, graph: &mut CreatePropertyGraph) -> 
         let declared = keys.as_ref().map(|k| k.of(&edge_table)).unwrap_or_default();
         for endpoint in [&mut edge.source, &mut edge.destination] {
             let EndpointDef {
-                key: None,
+                key,
                 references: Some(References { table: vertex, .. }),
             } = endpoint
             else {
                 continue;
             };
+            if !key.is_empty() {
+                continue;
+            }
             // The vertex table by its element name (`AS`), else by its name.
             let named = normalizer.normalize(
                 vertex
@@ -213,33 +216,15 @@ pub(crate) fn resolve(ctx: &SessionContext, graph: &mut CreatePropertyGraph) -> 
                     )))
                 }
             };
-            let [column] = fk.columns.as_slice() else {
-                return Err(DataFusionError::NotImplemented(format!(
-                    "the foreign key from {} to {} has {} columns, and multi-column keys are \
-                     not supported yet",
-                    edge.table,
-                    vertex,
-                    fk.columns.len()
-                )));
-            };
-            let referred = match fk.referred.as_slice() {
-                [] => None,
-                [one] => Some(Ident::with_quote('"', one)),
-                more => {
-                    return Err(DataFusionError::NotImplemented(format!(
-                        "the foreign key from {} to {} references {} columns, and multi-column \
-                         keys are not supported yet",
-                        edge.table,
-                        vertex,
-                        more.len()
-                    )))
-                }
+            // A foreign key of several columns is a key of several columns.
+            let quoted = |columns: &[String]| -> Vec<Ident> {
+                columns.iter().map(|c| Ident::with_quote('"', c)).collect()
             };
             *endpoint = EndpointDef {
-                key: Some(Ident::with_quote('"', column)),
+                key: quoted(&fk.columns),
                 references: Some(References {
                     table: vertex.clone(),
-                    column: referred,
+                    column: quoted(&fk.referred),
                 }),
             };
         }

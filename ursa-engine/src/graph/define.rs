@@ -25,6 +25,7 @@ use datafusion::execution::context::SessionState;
 use datafusion::logical_expr::{DdlStatement, LogicalPlan};
 use datafusion::prelude::SessionContext;
 
+use super::composite::{self, written};
 use super::schema::{graph_table, lookup_table, GraphSchema, EDGES, ID, NODES};
 use super::{
     registry, EdgeTable, FileTable, GraphRegistry, Label, Properties, PropertyGraph, VertexTable,
@@ -53,18 +54,23 @@ pub struct GraphSpec {
 pub struct VertexSpec {
     pub name: String,
     pub table: TableReference,
-    pub key: Option<String>,
+    /// `KEY (a, b)`: its columns; empty when `KEY` was left out.
+    pub key: Vec<String>,
     pub labels: Vec<Label>,
 }
 
-/// An edge table as written, with the key column each `REFERENCES` names.
+/// An edge table as written, with the key columns each `REFERENCES` names.
+/// A `SOURCE KEY (x, y)` of several columns is `edge.source_columns`, in
+/// the order written (`edge.source` is then not read); [`create_graph`]
+/// puts them in the order of the key they refer to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdgeSpec {
     pub edge: EdgeTable,
-    /// `SOURCE KEY (…) REFERENCES vertex (column)`: the column.
-    pub source_column: Option<String>,
-    /// `DESTINATION KEY (…) REFERENCES vertex (column)`: the column.
-    pub destination_column: Option<String>,
+    /// `SOURCE KEY (…) REFERENCES vertex (a, b)`: the columns; empty when
+    /// none are named.
+    pub source_column: Vec<String>,
+    /// `DESTINATION KEY (…) REFERENCES vertex (a, b)`: the columns.
+    pub destination_column: Vec<String>,
 }
 
 /// A graph of one edge table and at most one vertex table, as a spec: what
@@ -79,14 +85,17 @@ impl From<super::GraphDef> for GraphSpec {
                 .map(|v| VertexSpec {
                     name: v.name,
                     table: v.table,
-                    key: Some(v.key),
+                    key: match v.key_columns.is_empty() {
+                        true => vec![v.key],
+                        false => v.key_columns,
+                    },
                     labels: v.labels,
                 })
                 .collect(),
             edge_tables: vec![EdgeSpec {
                 edge: def.edges,
-                source_column: None,
-                destination_column: None,
+                source_column: Vec::new(),
+                destination_column: Vec::new(),
             }],
             spellings: Default::default(),
         }
@@ -157,10 +166,14 @@ pub async fn create_graph(
     }
     let def = resolve_keys(&spec, &vertex_providers)?;
     let mut schemas: Vec<(TableReference, SchemaRef)> = Vec::new();
+    // Each table as the graph reads it: with the columns derived from its
+    // keys of several columns.
     for (v, provider) in def.vertex_tables.iter().zip(&vertex_providers) {
-        schemas.push((v.table.clone(), provider.schema()));
+        let schema = composite::keyed_schema(&def, &v.table, provider.schema())?;
+        schemas.push((v.table.clone(), schema));
     }
     for (e, schema) in def.edge_tables.iter().zip(edge_schemas) {
+        let schema = composite::keyed_schema(&def, &e.table, schema)?;
         schemas.push((e.table.clone(), schema));
     }
     validate(&def, &|t| {
@@ -224,21 +237,27 @@ fn check_element_names(spec: &GraphSpec) -> Result<()> {
             // `REFERENCES v (column)`, or `REFERENCES v` when the column is
             // left out.
             let referenced = match column {
-                Some(column) => format!("{vertex} ({column})"),
-                None => vertex.to_string(),
+                [] => vertex.to_string(),
+                columns => format!("{vertex} ({})", written(columns)),
             };
             return plan_err(match spec.vertex_tables.as_slice() {
                 [] => format!(
                     "{side} KEY ({key}) REFERENCES {vertex}, but the graph has no VERTEX \
                      TABLES; add VERTEX TABLES ({vertex} KEY ({})) or drop the \
                      REFERENCES clause",
-                    column.map(String::as_str).unwrap_or("…")
+                    match column {
+                        [] => "…".to_string(),
+                        columns => written(columns),
+                    }
                 ),
                 [only] => format!(
                     "{side} KEY ({key}) REFERENCES {referenced}, but the vertex table is \
                      {} KEY ({}); REFERENCES must name the vertex table and its key",
                     only.table,
-                    only.key.as_deref().unwrap_or("…")
+                    match only.key.as_slice() {
+                        [] => "…".to_string(),
+                        columns => written(columns),
+                    }
                 ),
                 several => {
                     let names: Vec<&str> = several.iter().map(|v| v.name.as_str()).collect();
@@ -270,104 +289,225 @@ fn check_element_names(spec: &GraphSpec) -> Result<()> {
 }
 
 /// The graph with every vertex key resolved: `KEY (column)` as written, else
-/// the table's primary key, else the column the edges' `REFERENCES` name (as
-/// DuckPGQ infers it). A `REFERENCES` column must be the key.
+/// the table's primary key, else the columns the edges' `REFERENCES` name (as
+/// DuckPGQ infers it). A `REFERENCES` list must be the key. A key of several
+/// columns becomes the column the graph derives from them (see
+/// [`super::composite`]), an edge's in the order of the key it refers to.
 fn resolve_keys(spec: &GraphSpec, providers: &[Arc<dyn TableProvider>]) -> Result<PropertyGraph> {
     let mut vertex_tables = Vec::new();
     for (v, provider) in spec.vertex_tables.iter().zip(providers) {
-        // (side, endpoint column, referenced column) of each endpoint that
+        // (side, endpoint columns, referenced columns) of each endpoint that
         // REFERENCES this vertex table.
-        let referenced: Vec<(&str, &str, &str)> = spec
+        let referenced: Vec<(&str, String, &[String])> = spec
             .edge_tables
             .iter()
             .flat_map(endpoints)
-            .filter_map(|(side, key, vertex, column)| match (vertex, column) {
-                (Some(vertex), Some(column)) if vertex == &v.name => {
-                    Some((side, key, column.as_str()))
+            .filter_map(|(side, key, vertex, columns)| match vertex {
+                Some(vertex) if vertex == &v.name && !columns.is_empty() => {
+                    Some((side, key, columns))
                 }
                 _ => None,
             })
             .collect();
-        let key = match &v.key {
-            Some(key) => key.clone(),
-            None => match primary_key(provider.as_ref()) {
-                Some(key) => key,
-                None => match referenced.first() {
-                    Some((_, _, column)) => column.to_string(),
-                    None => {
-                        // `REFERENCES v` without a column names v's key,
-                        // which must then be known some other way.
-                        let bare = spec.edge_tables.iter().flat_map(endpoints).find(
-                            |(_, _, vertex, column)| {
-                                vertex.is_some_and(|x| x == &v.name) && column.is_none()
-                            },
-                        );
-                        if let Some((side, endpoint, _, _)) = bare {
-                            return plan_err(format!(
-                                "{side} KEY ({endpoint}) REFERENCES {} names no column, so it \
-                                 references the vertex table's key, and vertex table '{}' has \
-                                 none declared: write KEY (column) on the vertex table, declare \
-                                 a primary key, or name the column, as REFERENCES {} (column)",
-                                v.name, v.name, v.name
-                            ));
-                        }
-                        return plan_err(format!(
-                            "vertex table '{}' needs a key: write KEY (column), declare a \
-                             primary key, or have an edge table REFERENCES it",
-                            v.name
-                        ));
-                    }
-                },
-            },
-        };
-        if let Some((side, endpoint, column)) = referenced.iter().find(|(_, _, c)| *c != key) {
+        let key: Vec<String> = if !v.key.is_empty() {
+            v.key.clone()
+        } else if let Some(key) = primary_key(provider.as_ref()) {
+            key
+        } else if let Some((_, _, columns)) = referenced.first() {
+            columns.to_vec()
+        } else {
+            // `REFERENCES v` without a column names v's key, which must
+            // then be known some other way.
+            let bare =
+                spec.edge_tables
+                    .iter()
+                    .flat_map(endpoints)
+                    .find(|(_, _, vertex, columns)| {
+                        vertex.is_some_and(|x| x == &v.name) && columns.is_empty()
+                    });
+            if let Some((side, endpoint, _, _)) = bare {
+                return plan_err(format!(
+                    "{side} KEY ({endpoint}) REFERENCES {} names no column, so it \
+                     references the vertex table's key, and vertex table '{}' has \
+                     none declared: write KEY (column) on the vertex table, declare \
+                     a primary key, or name the column, as REFERENCES {} (column)",
+                    v.name, v.name, v.name
+                ));
+            }
             return plan_err(format!(
-                "{side} KEY ({endpoint}) REFERENCES {} ({column}), but the vertex table is {} \
-                 KEY ({key}); REFERENCES must name the vertex table and its key",
-                v.name, v.table
+                "vertex table '{}' needs a key: write KEY (column), declare a \
+                 primary key, or have an edge table REFERENCES it",
+                v.name
+            ));
+        };
+        if let Some(repeated) = repeated(&key) {
+            return plan_err(format!(
+                "KEY ({}) of vertex table '{}' names the column '{repeated}' twice",
+                written(&key),
+                v.name
             ));
         }
+        // A REFERENCES list is the key, in any order.
+        let same = |columns: &[String]| {
+            columns.len() == key.len() && key.iter().all(|k| columns.contains(k))
+        };
+        if let Some((side, endpoint, columns)) = referenced.iter().find(|(_, _, c)| !same(c)) {
+            return plan_err(format!(
+                "{side} KEY ({endpoint}) REFERENCES {} ({}), but the vertex table is {} \
+                 KEY ({}); REFERENCES must name the vertex table and its key",
+                v.name,
+                written(columns),
+                v.table,
+                written(&key)
+            ));
+        }
+        let (key, key_columns) = one_column(key);
         vertex_tables.push(VertexTable {
             name: v.name.clone(),
             table: v.table.clone(),
             key,
+            key_columns,
             labels: v.labels.clone(),
         });
+    }
+    let mut edge_tables = Vec::new();
+    for e in &spec.edge_tables {
+        let mut edge = e.edge.clone();
+        let mut ends = Vec::new();
+        for (side, _, vertex, referenced) in endpoints(e) {
+            let columns = match side {
+                "SOURCE" => as_written(&e.edge.source, &e.edge.source_columns),
+                _ => as_written(&e.edge.destination, &e.edge.destination_columns),
+            };
+            if let Some(repeated) = repeated(&columns) {
+                return plan_err(format!(
+                    "{side} KEY ({}) of edge table '{}' names the column '{repeated}' twice",
+                    written(&columns),
+                    e.edge.name
+                ));
+            }
+            let vertex = vertex.and_then(|name| vertex_tables.iter().find(|v| &v.name == name));
+            let columns = match vertex {
+                None => columns,
+                Some(v) => {
+                    let key = as_written(&v.key, &v.key_columns);
+                    if columns.len() != key.len() {
+                        return plan_err(format!(
+                            "{side} KEY ({}) of edge table '{}' has {} column{}, but the key \
+                             of vertex table '{}' has {} ({}); it needs one column for each \
+                             column of that key",
+                            written(&columns),
+                            e.edge.name,
+                            columns.len(),
+                            if columns.len() == 1 { "" } else { "s" },
+                            v.name,
+                            key.len(),
+                            written(&key)
+                        ));
+                    }
+                    // `REFERENCES v (b, a)` pairs the endpoint's columns
+                    // with the key's as they are listed; without a list, in
+                    // the key's order.
+                    match referenced {
+                        [] => columns,
+                        referenced => key
+                            .iter()
+                            .map(|k| {
+                                let at = referenced
+                                    .iter()
+                                    .position(|r| r == k)
+                                    .expect("a REFERENCES list is the key (checked above)");
+                                columns[at].clone()
+                            })
+                            .collect(),
+                    }
+                }
+            };
+            ends.push(one_column(columns));
+        }
+        let (destination, destination_columns) = ends.pop().expect("two ends");
+        let (source, source_columns) = ends.pop().expect("two ends");
+        if edge.source_vertex.is_none()
+            && edge.destination_vertex.is_none()
+            && source_columns.len() != destination_columns.len()
+        {
+            return plan_err(format!(
+                "SOURCE KEY ({}) and DESTINATION KEY ({}) of edge table '{}' must have the same number \
+                 of columns: both name a node",
+                as_written(&source, &source_columns).join(", "),
+                as_written(&destination, &destination_columns).join(", "),
+                e.edge.name
+            ));
+        }
+        edge.source = source;
+        edge.source_columns = source_columns;
+        edge.destination = destination;
+        edge.destination_columns = destination_columns;
+        edge_tables.push(edge);
     }
     Ok(PropertyGraph {
         name: spec.name.clone(),
         vertex_tables,
-        edge_tables: spec.edge_tables.iter().map(|e| e.edge.clone()).collect(),
+        edge_tables,
         spellings: spec.spellings.clone(),
     })
 }
 
-/// An edge table's two endpoints: (side, column, referenced vertex, referenced
-/// column).
-fn endpoints(e: &EdgeSpec) -> [(&'static str, &str, Option<&String>, Option<&String>); 2] {
+/// A key's columns: the list when it has several, else its one column.
+fn as_written(column: &str, columns: &[String]) -> Vec<String> {
+    match columns.is_empty() {
+        true => vec![column.to_string()],
+        false => columns.to_vec(),
+    }
+}
+
+/// A key as the graph keeps it: its one column, or for several the column
+/// derived from them, and the list.
+fn one_column(mut columns: Vec<String>) -> (String, Vec<String>) {
+    match columns.len() {
+        1 => (columns.remove(0), Vec::new()),
+        _ => (super::composite::column_name(&columns), columns),
+    }
+}
+
+/// A column `columns` names twice, if any.
+fn repeated(columns: &[String]) -> Option<&String> {
+    columns
+        .iter()
+        .enumerate()
+        .find(|(i, c)| columns[..*i].contains(c))
+        .map(|(_, c)| c)
+}
+
+/// An edge table's two endpoints: (side, columns as written, referenced
+/// vertex, referenced columns).
+fn endpoints(e: &EdgeSpec) -> [(&'static str, String, Option<&String>, &[String]); 2] {
     [
         (
             "SOURCE",
-            e.edge.source.as_str(),
+            e.edge.source_written(),
             e.edge.source_vertex.as_ref(),
-            e.source_column.as_ref(),
+            e.source_column.as_slice(),
         ),
         (
             "DESTINATION",
-            e.edge.destination.as_str(),
+            e.edge.destination_written(),
             e.edge.destination_vertex.as_ref(),
-            e.destination_column.as_ref(),
+            e.destination_column.as_slice(),
         ),
     ]
 }
 
-/// The table's declared single-column primary key, if it has one.
-fn primary_key(provider: &dyn TableProvider) -> Option<String> {
+/// The table's declared primary key, if it has one: its columns.
+fn primary_key(provider: &dyn TableProvider) -> Option<Vec<String>> {
     let schema = provider.schema();
     provider.constraints()?.iter().find_map(|c| match c {
-        Constraint::PrimaryKey(columns) if columns.len() == 1 => {
-            Some(schema.field(columns[0]).name().clone())
-        }
+        Constraint::PrimaryKey(columns) if !columns.is_empty() => Some(
+            columns
+                .iter()
+                .map(|i| schema.field(*i).name().clone())
+                .collect(),
+        ),
         _ => None,
     })
 }
@@ -542,10 +682,19 @@ pub async fn check_replace(
     let graphs = registry(state);
     for def in &users {
         let mut schemas: Vec<(TableReference, SchemaRef)> = Vec::new();
+        // The replaced table as the graph would read it: a key of several
+        // columns that it no longer has does not fit either.
+        let mut unfit = None;
         for t in def.tables() {
             let schema =
                 if graphs.file_table(&def.name, t).is_none() && resolve(state, t) == replaced {
-                    Arc::new(schema.clone())
+                    match composite::keyed_schema(def, t, Arc::new(schema.clone())) {
+                        Ok(schema) => schema,
+                        Err(e) => {
+                            unfit = Some(e);
+                            break;
+                        }
+                    }
                 } else {
                     graph_table(state, &def.name, t).await?.schema()
                 };
@@ -558,7 +707,11 @@ pub async fn check_replace(
                 .map(|(_, s)| Arc::clone(s))
                 .expect("every table of the graph was looked up")
         };
-        if let Err(e) = validate(def, &schema_of) {
+        let fits = match unfit {
+            Some(e) => Err(e),
+            None => validate(def, &schema_of),
+        };
+        if let Err(e) = fits {
             return plan_err(format!(
                 "cannot replace {kind} '{table}': graph '{}' uses it, and the new {kind} does \
                  not fit its definition ({}). Keep the columns the graph uses, or drop \
@@ -692,6 +845,7 @@ fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -
 fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRef) -> Result<()> {
     // Edge tables first, then what is left of the vertex tables: the order a
     // one-pair graph's checks have always run in, so its errors are unchanged.
+    check_composite_keys(def, schema_of)?;
     for e in &def.edge_tables {
         let edges = schema_of(&e.table);
         let table = &e.table;
@@ -715,14 +869,16 @@ fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRe
                 "the source and destination columns of edge table '{table}' must both be \
                  integers or both be strings, but {} is {source} and {} is {destination} \
                  (they may differ only between two different vertex tables)",
-                e.source, e.destination
+                e.source_written(),
+                e.destination_written()
             ));
         }
         let (Some(source_family), Some(destination_family)) = families else {
             return plan_err(format!(
                 "the endpoints of edge table '{table}' ({} and {}) are {source}; node ids must \
                  be integers or strings",
-                e.source, e.destination
+                e.source_written(),
+                e.destination_written()
             ));
         };
         for (v, family, endpoint_type) in [
@@ -737,7 +893,8 @@ fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRe
                     return plan_err(format!(
                         "the key of vertex table '{}' ({}) is {key}, but the endpoints of edge \
                          table '{table}' are {endpoint_type}; both must be integers or both strings",
-                        v.table, v.key
+                        v.table,
+                        v.key_written()
                     ))
                 }
                 Some(_) => {}
@@ -751,11 +908,18 @@ fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRe
         if IdFamily::of(&key).is_none() {
             return not_an_id_type(v, &key);
         }
-        if v.key != ID && vertices.field_with_name(ID).is_ok() {
+        // Of a key of several columns, `id` is the struct of them, and they
+        // are not listed again beside it: one of them may be called `id`.
+        if v.key != ID
+            && !v.key_columns.iter().any(|c| c == ID)
+            && vertices.field_with_name(ID).is_ok()
+        {
             return plan_err(format!(
                 "vertex table '{}' has a column named '{ID}' that is not its key ({}); \
                  {}.nodes names the key '{ID}', so rename that column (in a view) first",
-                v.table, v.key, def.name
+                v.table,
+                v.key_written(),
+                def.name
             ));
         }
         check_properties(&v.labels, &vertices, &v.table)?;
@@ -766,8 +930,78 @@ fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRe
 fn not_an_id_type<T>(v: &VertexTable, key: &DataType) -> Result<T> {
     plan_err(format!(
         "the key of vertex table '{}' ({}) is {key}; node ids must be integers or strings",
-        v.table, v.key
+        v.table,
+        v.key_written()
     ))
+}
+
+/// Keys of several columns (see [`super::composite`]): every column is an
+/// integer or a string, and an edge's columns are of the kind (integer or
+/// string) of the key columns they refer to, since `1` and `'1'` are
+/// different keys.
+fn check_composite_keys(
+    def: &PropertyGraph,
+    schema_of: &dyn Fn(&TableReference) -> SchemaRef,
+) -> Result<()> {
+    let kinds = |table: &TableReference, columns: &[String], clause: &str| {
+        let schema = schema_of(table);
+        columns
+            .iter()
+            .map(|c| {
+                let ty = column_type(&schema, table, c, clause)?;
+                match composite::is_key_type(&ty) {
+                    true => Ok((c.clone(), ty.is_integer(), ty)),
+                    false => plan_err(format!(
+                        "the column '{c}' of {clause} ({}) of table '{table}' is {ty}; a key \
+                         column must be an integer or a string",
+                        written(columns)
+                    )),
+                }
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    for v in &def.vertex_tables {
+        kinds(&v.table, &v.key_columns, "KEY")?;
+    }
+    for e in &def.edge_tables {
+        let source = kinds(&e.table, &e.source_columns, "SOURCE KEY")?;
+        let destination = kinds(&e.table, &e.destination_columns, "DESTINATION KEY")?;
+        let ends = [
+            (&source, def.endpoint_vertex(e, true), "SOURCE KEY"),
+            (
+                &destination,
+                def.endpoint_vertex(e, false),
+                "DESTINATION KEY",
+            ),
+        ];
+        for (end, vertex, clause) in ends {
+            let Some(v) = vertex else { continue };
+            let key = kinds(&v.table, &v.key_columns, "KEY")?;
+            for ((column, integer, ty), (key_column, key_integer, key_ty)) in end.iter().zip(&key) {
+                if integer != key_integer {
+                    return plan_err(format!(
+                        "the column '{column}' of {clause} of edge table '{}' is {ty}, but the \
+                         key column '{key_column}' of vertex table '{}' it refers to is \
+                         {key_ty}; both must be integers or both strings",
+                        e.table, v.table
+                    ));
+                }
+            }
+        }
+        if e.source_vertex.is_none() && e.destination_vertex.is_none() {
+            for ((s, s_integer, s_ty), (d, d_integer, d_ty)) in source.iter().zip(&destination) {
+                if s_integer != d_integer {
+                    return plan_err(format!(
+                        "the columns '{s}' ({s_ty}) and '{d}' ({d_ty}) of the source and \
+                         destination keys of edge table '{}' must both be integers or both \
+                         strings",
+                        e.table
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every column a label's properties name exists in the table.

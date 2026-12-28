@@ -14,6 +14,18 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Keys of several columns in a property graph** (URSA-143). `VERTEX TABLES
+  (account KEY (bank, number))`, with `SOURCE KEY (from_bank, from_number)
+  REFERENCES account (bank, number)` on the edges, defines a graph whose
+  nodes are named by more than one column; before, the definition was
+  refused. A node's id is then a struct with a field for each key column,
+  `{bank: north, number: 1}`: in every algorithm's and traversal's result, in
+  `bank.nodes`, and as `element_id(a)` and `vertices(p)` in `GRAPH_TABLE`. A
+  node is given the same way, `source => {bank: 'north', number: 1}`. A
+  vertex `KEY` left out is the table's primary key or the columns the edges
+  reference, of any number. Each key column is an integer or a string. The
+  functions over two vertex tables (`bipartite_projection`,
+  `bipartite_sets`, `max_matching`) do not take such keys yet, and say so.
 - **`read_csv` takes `names`, `all_varchar`, `nullstr` and `skip`**, as DuckDB
   does (URSA-35). `names => ['src', 'dst']` names the first columns and leaves
   their types inferred; `all_varchar => true` reads every column as text;
@@ -30,6 +42,25 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **`LATERAL GRAPH_TABLE` reads the tables before it** (URSA-34,
+  URSA-141). `FROM params, LATERAL GRAPH_TABLE (g MATCH (a WHERE a.id =
+  params.person)-[e]->(b) COLUMNS (b.id))` matches the pattern once for each
+  distinct row of `params`, in conditions and in `COLUMNS`, so a query can
+  take its parameters from a table; a search then starts from that row's
+  node. `LEFT JOIN LATERAL GRAPH_TABLE (…) ON true` keeps a row without a
+  match, and a `LATERAL (FROM GRAPH_TABLE (…))` subquery works the same
+  way. Before, each was refused. Without the word `LATERAL`, a name from
+  outside the pattern is still refused, and the message now says to add it.
+- **Selectors and path variables on a path of several edges** (URSA-34).
+  `MATCH p = ANY SHORTEST (a)-[k:knows]->*(b)-[s:studies_at]->(c)` keeps,
+  for each `a` and `c`, one shortest path of the whole pattern; `ALL
+  SHORTEST`, `SHORTEST k` and `ANY` work the same way, with any number of
+  quantified and single edges. A path variable alone goes on such a path
+  too, `p = (a)-[k]->{1,2}(b)-[s]->(c)`: `path_length(p)`, `vertices(p)` and
+  `edges(p)` are of the whole path. `KEEP` after several paths is the
+  selector before each of them. Still refused: a path mode on a path of
+  several edges, a selector on one beside other paths in the `MATCH`, and a
+  condition after the pattern that reads a node inside one.
 - **A path variable over several edges** (URSA-34): `MATCH p =
   (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`, when
   each edge is a single edge. `vertices(p)` is the nodes' keys and `edges(p)`
@@ -93,6 +124,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Fixed
 
+- **A field of a struct read from a subquery that redefines the struct's
+  column** (URSA-143). `SELECT id['x'] FROM (SELECT named_struct('x', id) AS
+  id, n FROM t) WHERE n < 2` was refused with "Cannot access field at
+  argument 1: type Utf8 is not Struct": DataFusion's optimizer read the field
+  of the table's `id` instead of the subquery's. The field is now read from
+  the column the query names.
 - **A chain of joins over whole tables is no longer built on one core**
   (URSA-231). DataFusion estimated the rows of `person JOIN message ON
   message.creator_id = person.id` at the rows of `person`, and the join above

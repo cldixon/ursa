@@ -47,6 +47,7 @@ use datafusion::common::TableReference;
 use datafusion::execution::context::SessionState;
 use datafusion::prelude::{SessionConfig, SessionContext};
 
+pub mod composite;
 mod define;
 mod describe;
 mod edge_rows;
@@ -164,10 +165,16 @@ pub struct EdgeTable {
     /// Its element name: the `AS` name, or else the table's name.
     pub name: String,
     pub table: TableReference,
-    /// `SOURCE KEY (column)`.
+    /// `SOURCE KEY (column)`; for a key of several columns, the column the
+    /// graph derives from them (see [`composite`]).
     pub source: String,
-    /// `DESTINATION KEY (column)`.
+    /// `DESTINATION KEY (column)`, as `source`.
     pub destination: String,
+    /// `SOURCE KEY (x, y)`: its columns, in the order of the key they
+    /// refer to; empty for a key of one column.
+    pub source_columns: Vec<String>,
+    /// `DESTINATION KEY (x, y)`, as `source_columns`.
+    pub destination_columns: Vec<String>,
     /// The vertex table (element name) `SOURCE … REFERENCES`, if any.
     pub source_vertex: Option<String>,
     /// The vertex table (element name) `DESTINATION … REFERENCES`, if any.
@@ -181,8 +188,12 @@ pub struct VertexTable {
     /// Its element name: the `AS` name, or else the table's name.
     pub name: String,
     pub table: TableReference,
-    /// `KEY (column)`, or the key inferred when `KEY` was left out.
+    /// `KEY (column)`, or the key inferred when `KEY` was left out; for a
+    /// key of several columns, the column the graph derives from them (see
+    /// [`composite`]).
     pub key: String,
+    /// `KEY (a, b)`: its columns; empty for a key of one column.
+    pub key_columns: Vec<String>,
     pub labels: Vec<Label>,
 }
 
@@ -232,7 +243,16 @@ impl VertexTable {
             name: table.table().to_string(),
             table,
             key: key.into(),
+            key_columns: Vec::new(),
             labels: Vec::new(),
+        }
+    }
+
+    /// Its key as it is written: `id`, or `a, b`.
+    pub fn key_written(&self) -> String {
+        match self.key_columns.is_empty() {
+            true => self.key.clone(),
+            false => composite::written(&self.key_columns),
         }
     }
 
@@ -265,9 +285,27 @@ impl EdgeTable {
             table,
             source: source.into(),
             destination: destination.into(),
+            source_columns: Vec::new(),
+            destination_columns: Vec::new(),
             source_vertex: None,
             destination_vertex: None,
             labels: Vec::new(),
+        }
+    }
+
+    /// Its source key as it is written: `src`, or `x, y`.
+    pub fn source_written(&self) -> String {
+        match self.source_columns.is_empty() {
+            true => self.source.clone(),
+            false => composite::written(&self.source_columns),
+        }
+    }
+
+    /// Its destination key as it is written.
+    pub fn destination_written(&self) -> String {
+        match self.destination_columns.is_empty() {
+            true => self.destination.clone(),
+            false => composite::written(&self.destination_columns),
         }
     }
 

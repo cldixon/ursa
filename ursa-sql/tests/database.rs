@@ -758,3 +758,74 @@ async fn a_view_with_is_distinct_from_reopens_the_same() {
         );
     }
 }
+
+/// A graph whose keys have several columns comes back as it was written,
+/// over a stored table and over files (URSA-143).
+#[tokio::test]
+async fn a_graph_with_keys_of_several_columns_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bank.ursa");
+    let accounts = dir.path().join("accounts.csv");
+    std::fs::write(
+        &accounts,
+        "bank,number,owner\nnorth,1,Ann\nnorth,2,Bob\nwest,1,Cy\n",
+    )
+    .unwrap();
+    let transfers = dir.path().join("transfers.csv");
+    std::fs::write(
+        &transfers,
+        "from_bank,from_number,to_bank,to_number,amount\nnorth,1,north,2,10\nnorth,2,west,1,20\n",
+    )
+    .unwrap();
+    let stored =
+        "CREATE PROPERTY GRAPH bank VERTEX TABLES (account KEY (bank, number)) EDGE TABLES \
+                  (transfer SOURCE KEY (from_bank, from_number) REFERENCES account (bank, number) \
+                  DESTINATION KEY (to_bank, to_number) REFERENCES account (bank, number))";
+    let files = format!(
+        "CREATE PROPERTY GRAPH files VERTEX TABLES ('{}' KEY (bank, number)) EDGE TABLES \
+         ('{}' SOURCE KEY (from_bank, from_number) DESTINATION KEY (to_bank, to_number))",
+        accounts.display(),
+        transfers.display()
+    );
+    let queries = [
+        "SELECT id, hops FROM distances(bank, source => {bank: 'north', number: 1}) ORDER BY hops",
+        "SELECT id, owner FROM bank.nodes ORDER BY owner",
+        "SELECT * FROM GRAPH_TABLE (bank MATCH (a)-[t]->(b) COLUMNS (a.owner, b.owner AS to_owner, \
+         t.amount)) ORDER BY amount",
+        "DESCRIBE GRAPH bank",
+        "SELECT id, hops FROM distances(files, source => {bank: 'north', number: 1}) ORDER BY hops",
+        "SELECT id['bank'] AS bank, degree FROM degree(files, direction => 'both') ORDER BY 1, 2",
+    ];
+    let mut before = Vec::new();
+    {
+        let ctx = open(&path).await;
+        ok(
+            &ctx,
+            &format!(
+                "CREATE TABLE account AS SELECT * FROM '{}';
+                 CREATE TABLE transfer AS SELECT * FROM '{}'; {stored}; {files}",
+                accounts.display(),
+                transfers.display()
+            ),
+        )
+        .await;
+        for sql in queries {
+            before.push(ok(&ctx, sql).await);
+        }
+    }
+    assert_eq!(
+        before[0],
+        [
+            "id,hops",
+            "{bank: north, number: 1},0",
+            "{bank: north, number: 2},1",
+            "{bank: west, number: 1},2"
+        ]
+    );
+    assert_eq!(before[4], before[0]);
+    assert_eq!(catalog(&path)[2], stored);
+    let ctx = open(&path).await;
+    for (sql, rows) in queries.iter().zip(&before) {
+        assert_eq!(&ok(&ctx, sql).await, rows, "{sql}");
+    }
+}

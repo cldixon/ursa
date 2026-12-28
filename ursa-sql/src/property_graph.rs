@@ -25,8 +25,8 @@
 //! vertex `KEY` may be left out: the engine takes the table's primary key, or
 //! the column the edges' `REFERENCES` name, as DuckPGQ does. `REFERENCES`
 //! names a vertex table by its element name (its `AS` name, or else the table's
-//! name). Still refused, with a clear error: multi-column keys, `SOURCE vertex`
-//! without `KEY`, and property expressions other than a column. `NODE TABLES`
+//! name). A key may have several columns (URSA-143). Still refused, with a
+//! clear error: `SOURCE vertex` without `KEY`, and property expressions other than a column. `NODE TABLES`
 //! and `RELATIONSHIP TABLES`, SQL/PGQ's synonyms, are accepted.
 
 use std::fmt;
@@ -42,8 +42,8 @@ pub struct VertexTableDef {
     pub table: ObjectName,
     /// `AS name`.
     pub alias: Option<Ident>,
-    /// `KEY (column)`; `None` when left out.
-    pub key: Option<Ident>,
+    /// `KEY (column, …)`; empty when left out.
+    pub key: Vec<Ident>,
     pub labels: Vec<LabelDef>,
 }
 
@@ -52,33 +52,34 @@ pub struct VertexTableDef {
 pub struct EdgeTableDef {
     pub table: ObjectName,
     pub alias: Option<Ident>,
-    /// The edge table's own `KEY (column)`, if given.
-    pub key: Option<Ident>,
+    /// The edge table's own `KEY (column, …)`, if given: empty when it is
+    /// not. An edge is its row, so the key is kept only to be written back.
+    pub key: Vec<Ident>,
     pub source: EndpointDef,
     pub destination: EndpointDef,
     pub labels: Vec<LabelDef>,
 }
 
-/// `KEY (key) [REFERENCES table [(column)]]`, after `SOURCE` or
+/// `KEY (key, …) [REFERENCES table [(column, …)]]`, after `SOURCE` or
 /// `DESTINATION`; or DuckPGQ's `SOURCE vertex` alone, with no key, whose key
 /// comes from the edge table's foreign key to the vertex table
 /// ([`crate::foreign_keys`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointDef {
-    /// `None` for `SOURCE vertex` without `KEY`; `references` then names the
+    /// Empty for `SOURCE vertex` without `KEY`; `references` then names the
     /// vertex table, without a column.
-    pub key: Option<Ident>,
+    pub key: Vec<Ident>,
     pub references: Option<References>,
 }
 
-/// `REFERENCES vertex [(column)]`: a vertex table's element name or table
-/// name, and its key. The column may be left out when the vertex table's key
-/// is known (its `KEY`, its primary key, or another `REFERENCES`), as the
-/// standard allows.
+/// `REFERENCES vertex [(column, …)]`: a vertex table's element name or table
+/// name, and its key. The columns may be left out (`column` is then empty)
+/// when the vertex table's key is known (its `KEY`, its primary key, or
+/// another `REFERENCES`), as the standard allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct References {
     pub table: ObjectName,
-    pub column: Option<Ident>,
+    pub column: Vec<Ident>,
 }
 
 /// One label of an element table and its properties. `name: None` is the
@@ -158,8 +159,8 @@ impl fmt::Display for VertexTableDef {
         if let Some(alias) = &self.alias {
             write!(f, " AS {alias}")?;
         }
-        if let Some(key) = &self.key {
-            write!(f, " KEY ({key})")?;
+        if !self.key.is_empty() {
+            write!(f, " KEY ({})", comma_list(&self.key))?;
         }
         write_labels(f, &self.labels)
     }
@@ -171,8 +172,8 @@ impl fmt::Display for EdgeTableDef {
         if let Some(alias) = &self.alias {
             write!(f, " AS {alias}")?;
         }
-        if let Some(key) = &self.key {
-            write!(f, " KEY ({key})")?;
+        if !self.key.is_empty() {
+            write!(f, " KEY ({})", comma_list(&self.key))?;
         }
         write!(
             f,
@@ -185,17 +186,17 @@ impl fmt::Display for EdgeTableDef {
 
 impl fmt::Display for EndpointDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(key) = &self.key else {
+        if self.key.is_empty() {
             if let Some(r) = &self.references {
                 write!(f, "{}", r.table)?;
             }
             return Ok(());
-        };
-        write!(f, "KEY ({key})")?;
+        }
+        write!(f, "KEY ({})", comma_list(&self.key))?;
         if let Some(r) = &self.references {
             write!(f, " REFERENCES {}", r.table)?;
-            if let Some(column) = &r.column {
-                write!(f, " ({column})")?;
+            if !r.column.is_empty() {
+                write!(f, " ({})", comma_list(&r.column))?;
             }
         }
         Ok(())
@@ -278,9 +279,9 @@ fn parse_element_name(p: &mut Parser) -> Result<(ObjectName, Option<Ident>)> {
 fn parse_vertex_table(p: &mut Parser) -> Result<VertexTableDef> {
     let (table, alias) = parse_element_name(p)?;
     let key = if consume_words(p, &["KEY"]) {
-        Some(parse_key(p)?)
+        parse_key(p)?
     } else {
-        None
+        Vec::new()
     };
     let labels = parse_labels(p)?;
     if !matches!(p.peek_token_ref().token, Token::RParen | Token::Comma) {
@@ -297,9 +298,9 @@ fn parse_vertex_table(p: &mut Parser) -> Result<VertexTableDef> {
 fn parse_edge_table(p: &mut Parser) -> Result<EdgeTableDef> {
     let (table, alias) = parse_element_name(p)?;
     let key = if consume_words(p, &["KEY"]) {
-        Some(parse_key(p)?)
+        parse_key(p)?
     } else {
-        None
+        Vec::new()
     };
     expect_word(p, "SOURCE")?;
     let source = parse_endpoint(p, "SOURCE")?;
@@ -322,10 +323,10 @@ fn parse_endpoint(p: &mut Parser, side: &str) -> Result<EndpointDef> {
         if matches!(p.peek_token_ref().token, Token::Word(_)) {
             let table = p.parse_object_name(false)?;
             return Ok(EndpointDef {
-                key: None,
+                key: Vec::new(),
                 references: Some(References {
                     table,
-                    column: None,
+                    column: Vec::new(),
                 }),
             });
         }
@@ -334,12 +335,12 @@ fn parse_endpoint(p: &mut Parser, side: &str) -> Result<EndpointDef> {
             p.peek_token_ref(),
         )?);
     }
-    let key = Some(parse_key(p)?);
+    let key = parse_key(p)?;
     let references = if consume_words(p, &["REFERENCES"]) {
         let table = p.parse_object_name(false)?;
         let column = match p.peek_token_ref().token {
-            Token::LParen => Some(parse_key(p)?),
-            _ => None,
+            Token::LParen => parse_key(p)?,
+            _ => Vec::new(),
         };
         Some(References { table, column })
     } else {
@@ -436,19 +437,13 @@ fn parse_properties(p: &mut Parser) -> Result<PropertiesDef> {
     Ok(PropertiesDef::List(columns))
 }
 
-/// `(column)`: a key of exactly one column.
-fn parse_key(p: &mut Parser) -> Result<Ident> {
+/// `(column, …)`: the columns of a key.
+fn parse_key(p: &mut Parser) -> Result<Vec<Ident>> {
     p.expect_token(&Token::LParen)?;
-    let column = p.parse_identifier()?;
-    if p.peek_token_ref().token == Token::Comma {
-        return unsupported(p, "multi-column keys are", ONE_COLUMN_KEYS);
-    }
+    let columns = p.parse_comma_separated(|p| p.parse_identifier())?;
     p.expect_token(&Token::RParen)?;
-    Ok(column)
+    Ok(columns)
 }
-
-/// The hint for a key of more than one column.
-const ONE_COLUMN_KEYS: &str = "KEY, SOURCE KEY, DESTINATION KEY and REFERENCES take one column";
 
 /// The error for a SQL/PGQ feature beyond what Ursa supports, at the next
 /// token: "`what` not supported yet at Line: …, Column: …; `hint`". The hint
@@ -521,10 +516,10 @@ mod tests {
 
     fn endpoint(key: &str, references: Option<(&str, &str)>) -> EndpointDef {
         EndpointDef {
-            key: Some(Ident::new(key)),
+            key: vec![Ident::new(key)],
             references: references.map(|(table, column)| References {
                 table: name(&[table]),
-                column: Some(Ident::new(column)),
+                column: vec![Ident::new(column)],
             }),
         }
     }
@@ -547,13 +542,13 @@ mod tests {
                 vertices: vec![VertexTableDef {
                     table: name(&["members"]),
                     alias: None,
-                    key: Some(Ident::new("id")),
+                    key: vec![Ident::new("id")],
                     labels: Vec::new(),
                 }],
                 edges: vec![EdgeTableDef {
                     table: name(&["ties"]),
                     alias: None,
-                    key: None,
+                    key: Vec::new(),
                     source: endpoint("src", Some(("members", "id"))),
                     destination: endpoint("dst", Some(("members", "id"))),
                     labels: Vec::new(),
@@ -571,7 +566,7 @@ mod tests {
                EDGE TABLES (know SOURCE KEY (src) REFERENCES Student (id)
                                  DESTINATION KEY (dst) REFERENCES Student (id))",
         );
-        assert_eq!(g.vertices[0].key, None);
+        assert_eq!(g.vertices[0].key, []);
         assert_eq!(g.vertices[0].table, name(&["Student"]));
         // Vertex tables alone are a graph too.
         let g = create("CREATE PROPERTY GRAPH v VERTEX TABLES (Student KEY (id))");
@@ -625,7 +620,7 @@ mod tests {
             }]
         );
         let follows = &g.edges[0];
-        assert_eq!(follows.key, Some(Ident::new("fid")));
+        assert_eq!(follows.key, [Ident::new("fid")]);
         assert_eq!(follows.labels.len(), 2);
         assert_eq!(
             follows.labels[1].properties,
@@ -662,7 +657,7 @@ mod tests {
         assert!(g.or_replace && g.if_not_exists);
         assert_eq!(g.name.to_string(), r#""Social""#);
         assert_eq!(g.vertices[0].table.to_string(), r#"db.public."People""#);
-        assert_eq!(g.vertices[0].key, Some(Ident::with_quote('"', "Id")));
+        assert_eq!(g.vertices[0].key, [Ident::with_quote('"', "Id")]);
         assert_eq!(g.edges[0].table.to_string(), "db.follows");
         assert_eq!(
             g.edges[0]
@@ -713,8 +708,30 @@ mod tests {
     }
 
     #[test]
+    fn keys_of_several_columns() {
+        let sql = "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (a, b)) EDGE TABLES (e KEY (x, y) \
+                   SOURCE KEY (s1, s2) REFERENCES v (a, b) DESTINATION KEY (d1, d2) REFERENCES v)";
+        let g = create(sql);
+        assert_eq!(g.vertices[0].key, [Ident::new("a"), Ident::new("b")]);
+        assert_eq!(g.edges[0].key, [Ident::new("x"), Ident::new("y")]);
+        assert_eq!(g.edges[0].source.key.len(), 2);
+        let references = g.edges[0].source.references.as_ref().unwrap();
+        assert_eq!(references.column, [Ident::new("a"), Ident::new("b")]);
+        assert!(g.edges[0]
+            .destination
+            .references
+            .as_ref()
+            .unwrap()
+            .column
+            .is_empty());
+        assert_eq!(
+            UrsaStatement::CreatePropertyGraph(Box::new(g)).to_string(),
+            sql
+        );
+    }
+
+    #[test]
     fn what_is_still_refused() {
-        let multi_column = ("multi-column keys are", ONE_COLUMN_KEYS);
         let expression = (
             "a property that is not a column is",
             "compute it in a view, and list the view's column",
@@ -735,20 +752,6 @@ mod tests {
                     "VERTEX TABLES after EDGE TABLES is",
                     "write VERTEX TABLES first",
                 ),
-            ),
-            (
-                "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (a, b))
-                   EDGE TABLES (e SOURCE KEY (s) DESTINATION KEY (d))",
-                multi_column,
-            ),
-            (
-                "CREATE PROPERTY GRAPH g EDGE TABLES (e SOURCE KEY (s1, s2) DESTINATION KEY (d))",
-                multi_column,
-            ),
-            (
-                "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (id))
-                   EDGE TABLES (e SOURCE KEY (s) REFERENCES v (id, x) DESTINATION KEY (d))",
-                multi_column,
             ),
             (
                 "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (id) PROPERTIES (upper(name)))",

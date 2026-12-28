@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use datafusion::arrow::compute::can_cast_types;
-use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
 use datafusion::catalog::default_table_source::{provider_as_source, source_as_provider};
 use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
@@ -157,11 +157,6 @@ impl Target {
     }
 }
 
-/// The refusal for `LATERAL GRAPH_TABLE`, and for a pattern that reads a
-/// table outside it (#414).
-const OUTSIDE_REFERENCE: &str = "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it \
-     yet, so LATERAL is not supported; join on its output columns instead";
-
 const ALGORITHMS_SIGNATURE: &str =
     "algorithms(<graph>, degree(direction => 'both'), community => louvain(seed => 1), ...)";
 
@@ -192,23 +187,13 @@ impl RelationPlanner for GraphFunctions {
         relation: TableFactor,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<RelationPlanning> {
-        // `LATERAL GRAPH_TABLE (…)` (#414).
-        if let TableFactor::Function { name, .. } = &relation {
-            if let [part] = name.0.as_slice() {
-                if part
-                    .as_ident()
-                    .is_some_and(|i| context.normalize_ident(i.clone()) == super::pattern::FUNCTION)
-                {
-                    return Err(plan(OUTSIDE_REFERENCE.to_string()));
-                }
-            }
-        }
         // A table a subquery inside a pattern reads (URSA-34).
         if IN_PATTERN.get() && matches!(&relation, TableFactor::Table { args: None, .. }) {
             return self.plan_pattern_table(relation, context);
         }
         // `LATERAL connected_components(g, exclude => h.id)`: a graph
-        // function whose arguments may read the tables before it (URSA-131).
+        // function whose arguments may read the tables before it (URSA-131),
+        // or `LATERAL GRAPH_TABLE (…)`, whose pattern may (URSA-34).
         // Planned as the call it is, its outer columns left as references;
         // the join that holds it becomes a `GraphApply` (see `super::apply`).
         if let TableFactor::Function {
@@ -223,6 +208,7 @@ impl RelationPlanner for GraphFunctions {
                 [part] => part.as_ident().is_some_and(|i| {
                     let f = context.normalize_ident(i.clone());
                     f == ALGORITHMS
+                        || f == super::pattern::FUNCTION
                         || functions::lookup(&f).is_some()
                         || traversal::lookup(&f).is_some()
                         || generator::lookup(&f).is_some()
@@ -330,6 +316,24 @@ impl RelationPlanner for GraphFunctions {
         let (graph, two, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
         let (exclusions, rest) = Exclusions::take(target, rest, context)?;
+        // Node ids that are keys of several columns (URSA-143): the result's
+        // ids are given as structs; node ids are not taken as arguments yet.
+        let key = self.id_key(&graph, two.as_ref(), context)?;
+        if key.is_some() && two.is_some() {
+            return Err(DataFusionError::NotImplemented(format!(
+                "{}() over an edge table between two vertex tables, one of whose keys has \
+                 several columns, is not supported yet: the ids of both tables are one column. \
+                 Give the nodes a key of one column in a view to use it",
+                target.name()
+            )));
+        }
+        let key_columns: Option<Vec<String>> = key
+            .as_ref()
+            .map(|fields| fields.iter().map(|f| f.name().clone()).collect());
+        let key_columns = key_columns.as_deref();
+        let planned = |plan: LogicalPlan, target: Target, alias: Option<ast::TableAlias>| {
+            planned(decoded(plan, key.as_ref(), target)?, target, alias)
+        };
         // `partition =>` (URSA-169), on every function but the traversals.
         let (partition, rest) = partition::take(target.name(), rest, context)?;
         if let (Some(_), Target::Traversal(spec)) = (&partition, target) {
@@ -375,7 +379,7 @@ impl RelationPlanner for GraphFunctions {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
                 let node = values_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
-                let node = exclusions.apply(node, target.name(), context)?;
+                let node = exclusions.apply(node, target.name(), key_columns, context)?;
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -446,7 +450,14 @@ impl RelationPlanner for GraphFunctions {
                 let two = two.as_ref();
                 let node =
                     traversal_node(spec, &graph, edges, vertices, rest, context, &nodes, two)?;
-                let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
+                let excluded = exclusions.plans(
+                    &node.graph,
+                    &node.id_type,
+                    spec.name,
+                    key_columns,
+                    context,
+                )?;
+                let node = match excluded {
                     Some((nodes, edges, excluded)) => {
                         node.with_exclusions(nodes, edges, excluded)?
                     }
@@ -459,12 +470,48 @@ impl RelationPlanner for GraphFunctions {
             }
         };
         let node = node(&graph, edges, vertices, weights, outputs, per_node)?;
-        let node = exclusions.apply(node, target.name(), context)?;
+        let node = exclusions.apply(node, target.name(), key_columns, context)?;
         let plan = LogicalPlan::Extension(Extension {
             node: Arc::new(node),
         });
         planned(partitioned(plan)?, target, alias)
     }
+}
+
+/// `plan`, the result of the graph function `target`, with its node ids
+/// given as the key `key` when the graph's keys have several columns (see
+/// [`super::composite`]): the columns a traversal says are ids, and any
+/// other function's column whose role is `node`.
+fn decoded(plan: LogicalPlan, key: Option<&Fields>, target: Target) -> Result<LogicalPlan> {
+    let Some(key) = key else {
+        return Ok(plan);
+    };
+    let schema = Arc::clone(plan.schema());
+    let is_id = |f: &Field| match target {
+        Target::Traversal(spec) => spec
+            .outputs
+            .iter()
+            .any(|o| o.ty == traversal::OutputType::Id && o.name == f.name()),
+        _ => f.metadata().get(provenance::ROLE).map(String::as_str) == Some(provenance::ROLE_NODE),
+    };
+    if !schema.fields().iter().any(|f| is_id(f)) {
+        return Ok(plan);
+    }
+    let exprs: Vec<Expr> = schema
+        .iter()
+        .map(|(q, f)| {
+            let column = Expr::Column(Column::new(q.cloned(), f.name()));
+            match is_id(f) {
+                true => provenance::marked(
+                    super::composite::decode(column, key.clone())
+                        .alias_qualified(q.cloned(), f.name()),
+                    f.metadata().clone().into_iter().collect(),
+                ),
+                false => column,
+            }
+        })
+        .collect();
+    LogicalPlanBuilder::from(plan).project(exprs)?.build()
 }
 
 /// The planned relation for the graph node `plan`.
@@ -593,6 +640,11 @@ fn values_node(
                 attribute_values(graph, expr, context, nodes)?.map_err(in_param("attribute"))?;
             ("attribute", values)
         }
+    };
+    // Ids given as the keys of several columns they are (URSA-143).
+    let values = match graph.id_columns() {
+        Some((_, columns)) => super::composite::ids_as_text(values, 1, columns)?,
+        _ => values,
     };
     let schema = values.schema();
     let columns = schema.fields().len();
@@ -735,12 +787,18 @@ fn attribute_values(
     let table = TableReference::partial(graph.name.as_str(), "nodes");
     let scan = LogicalPlanBuilder::scan(table.clone(), nodes(&*context)?, None)?.build()?;
     Ok(context.sql_to_expr(expr, scan.schema()).and_then(|value| {
-        LogicalPlanBuilder::from(scan)
+        let values = LogicalPlanBuilder::from(scan)
             .project(vec![
                 Expr::Column(Column::new(Some(table), "id")),
                 value.alias("value"),
             ])?
-            .build()
+            .build()?;
+        // The nodes table gives a key of several columns as a struct; the
+        // index holds its text (see `super::composite`).
+        match graph.id_columns() {
+            Some((_, columns)) => super::composite::ids_as_text(values, 1, columns),
+            None => Ok(values),
+        }
     }))
 }
 
@@ -878,6 +936,7 @@ fn traversal_node(
         function: spec.name,
         graph: &graph.name,
         id_type: &id_type,
+        key: graph.id_columns().map(|(_, columns)| columns),
     };
     let mut inputs = Vec::with_capacity(nodes.len());
     let mut written = Vec::with_capacity(nodes.len());
@@ -1075,12 +1134,14 @@ impl Exclusions {
         self,
         node: GraphAlgorithmNode,
         function: &str,
+        key: Option<&[String]>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<GraphAlgorithmNode> {
         match self.plans(
             &node.graph.clone(),
             &node.id_type.clone(),
             function,
+            key,
             context,
         )? {
             Some((nodes, edges, excluded)) => node.with_exclusions(nodes, edges, excluded),
@@ -1089,14 +1150,16 @@ impl Exclusions {
     }
 
     /// The plans of the nodes and the edges these leave out of `graph`,
-    /// whose node ids have type `id_type`, and the two as written; `None`
-    /// when nothing is left out.
+    /// whose node ids have type `id_type` (and are keys of the columns `key`
+    /// when they have several), and the two as written; `None` when nothing
+    /// is left out.
     #[allow(clippy::type_complexity)]
     fn plans(
         self,
         graph: &str,
         id_type: &DataType,
         function: &str,
+        key: Option<&[String]>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<Option<(Option<Arc<LogicalPlan>>, Option<Arc<LogicalPlan>>, Excluded)>> {
         if self.nodes.is_none() && self.edges.is_none() {
@@ -1106,6 +1169,7 @@ impl Exclusions {
             function,
             graph,
             id_type,
+            key,
         };
         let mut excluded = Excluded {
             function: function.to_string(),
@@ -1144,9 +1208,76 @@ struct NodeIds<'a> {
     function: &'a str,
     graph: &'a str,
     id_type: &'a DataType,
+    /// The key columns, when node ids are keys of several columns (see
+    /// [`super::composite`]): an id is then given as a struct of them, and
+    /// read as the key's text, which is what the index holds.
+    key: Option<&'a [String]>,
 }
 
 impl NodeIds<'_> {
+    /// `plan`, a query whose first `ids` columns are node ids, with each
+    /// given as a struct as the text of that key.
+    fn keyed(&self, param: &TraversalParam, plan: LogicalPlan, ids: usize) -> Result<LogicalPlan> {
+        let Some(key) = self.key else {
+            return Ok(plan);
+        };
+        for field in plan.schema().fields().iter().take(ids) {
+            let ty = field.data_type();
+            if !matches!(ty, DataType::Struct(_) | DataType::Null) {
+                return Err(self.not_keys(param, key, &format!("a column of type {ty}")));
+            }
+        }
+        super::composite::ids_as_text(plan, ids, key)
+    }
+
+    /// The node ids given to `param` are not keys of the columns `key`.
+    fn not_keys(&self, param: &TraversalParam, key: &[String], got: &str) -> DataFusionError {
+        let example: Vec<String> = key.iter().map(|c| format!("{c}: …")).collect();
+        plan(format!(
+            "{}({} =>): a node id of graph '{}' is a key of {} columns ({}); give each as a \
+             struct, as {{{}}}; got {got}",
+            self.function,
+            param.name,
+            self.graph,
+            key.len(),
+            super::composite::written(key),
+            example.join(", ")
+        ))
+    }
+
+    /// [`Self::values`] for keys of several columns: each element a struct.
+    fn key_values(
+        &self,
+        param: &TraversalParam,
+        elems: Vec<ast::Expr>,
+        key: &[String],
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        let empty = Arc::new(DFSchema::empty());
+        let simplifier = ExprSimplifier::new(
+            SimplifyContext::builder()
+                .with_schema(Arc::clone(&empty))
+                .build(),
+        );
+        let rows = elems
+            .into_iter()
+            .map(|e| {
+                let written = e.to_string();
+                let not_a_key = |_: DataFusionError| self.not_keys(param, key, &written);
+                let expr = context.sql_to_expr(e, &empty).map_err(not_a_key)?;
+                let text = match expr.get_type(&empty).map_err(not_a_key)? {
+                    DataType::Null => Expr::Literal(ScalarValue::Utf8(None), None),
+                    DataType::Struct(given) => {
+                        super::composite::struct_as_text(expr, &given, key).map_err(not_a_key)?
+                    }
+                    _ => return Err(self.not_keys(param, key, &written)),
+                };
+                Ok(vec![simplifier.simplify(text).map_err(not_a_key)?])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        LogicalPlanBuilder::values(rows).and_then(LogicalPlanBuilder::build)
+    }
+
     /// The plan of the node-id argument `expr` to `param`: one column (see
     /// the module docs).
     fn input(
@@ -1187,6 +1318,7 @@ impl NodeIds<'_> {
                             crate::user_message(&e).replace('\n', " ")
                         ))
                     })?;
+                let subquery = self.keyed(param, subquery, 1)?;
                 let columns = subquery.schema().fields().len();
                 let weighted = param.ty == TraversalParamType::WeightedNodes;
                 if weighted && columns == 2 {
@@ -1242,6 +1374,9 @@ impl NodeIds<'_> {
         let (f, p) = (self.function, param.name);
         if elems.is_empty() {
             return no_ids(1);
+        }
+        if let Some(key) = self.key {
+            return self.key_values(param, elems, key, context);
         }
         if let Some(ids) = self.literal_ids(&elems) {
             return ids;
@@ -1439,6 +1574,7 @@ impl NodeIds<'_> {
             TraversalParamType::Labels => 1,
             _ => 2,
         };
+        let pairs = self.keyed(param, pairs, ids)?;
         for field in pairs.schema().fields().iter().take(ids) {
             let ty = field.data_type();
             if !traversal::is_node_id_type(ty, self.id_type) {
@@ -2251,16 +2387,13 @@ impl GraphFunctions {
         let Some(v) = &graph.vertices else {
             return Ok(None);
         };
-        let source = match self.registry.file_table(&graph.name, &v.table) {
-            Some(provider) => provider_as_source(provider),
-            None => self.table_source(&v.table, context).map_err(|e| {
-                plan(format!(
-                    "graph '{}': its vertex table cannot be read: {}",
-                    graph.name,
-                    crate::user_message(&e)
-                ))
-            })?,
-        };
+        let source = self.read_as(&graph.name, &v.table, context).map_err(|e| {
+            plan(format!(
+                "graph '{}': its vertex table cannot be read: {}",
+                graph.name,
+                crate::user_message(&e)
+            ))
+        })?;
         let key = Expr::Column(Column::new(Some(v.table.clone()), &v.key));
         let plan = LogicalPlanBuilder::scan(v.table.clone(), source, None)?
             .project(vec![key.alias(VERTEX_KEY)])
@@ -2275,6 +2408,76 @@ impl GraphFunctions {
             })?
             .build()?;
         Ok(Some(plan))
+    }
+
+    /// The fields of `graph`'s node ids as a struct, when its keys have
+    /// several columns (see [`super::composite`]): the key columns' names
+    /// and types.
+    fn id_key(
+        &self,
+        graph: &GraphDef,
+        two: Option<&TwoTables>,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<Option<Fields>> {
+        let columns = match two {
+            Some(tables) => [&tables.source, &tables.destination]
+                .into_iter()
+                .find(|v| !v.key_columns.is_empty())
+                .map(|v| (&v.table, v.key_columns.as_slice())),
+            None => graph.id_columns(),
+        };
+        let Some((table, columns)) = columns else {
+            return Ok(None);
+        };
+        let schema = self.read_as(&graph.name, table, context)?.schema();
+        super::composite::key_fields(table, &schema, columns).map(Some)
+    }
+
+    /// For each node variable of `lowered` whose key has several columns,
+    /// and each path over such nodes, a NULL of the struct its ids are given
+    /// as (see [`key_structs`]); empty for a graph without such keys.
+    fn key_structs(
+        &self,
+        graph: &PropertyGraph,
+        lowered: &super::pattern::Lowered,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<HashMap<String, ast::Expr>> {
+        use super::pattern::VariableKind;
+        let mut keys = HashMap::new();
+        if !graph.has_composite_keys() {
+            return Ok(keys);
+        }
+        let default = graph.default_pair();
+        let like = |label: Option<&str>| -> Result<Option<ast::Expr>> {
+            let columns = match label {
+                Some(label) => graph
+                    .vertex_tables
+                    .iter()
+                    .find(|v| v.name == label && !v.key_columns.is_empty())
+                    .map(|v| (&v.table, v.key_columns.as_slice())),
+                None => default.as_ref().and_then(|d| d.id_columns()),
+            };
+            let Some((table, columns)) = columns else {
+                return Ok(None);
+            };
+            let schema = self.read_as(&graph.name, table, context)?.schema();
+            let fields = super::composite::key_fields(table, &schema, columns)?;
+            parse_sql_expr(&super::composite::like_sql(&fields)).map(Some)
+        };
+        for v in &lowered.variables {
+            if let VariableKind::Node { label, .. } = &v.kind {
+                if let Some(like) = like(label.as_deref())? {
+                    keys.insert(v.var.clone(), like);
+                }
+            }
+        }
+        for s in &lowered.segments {
+            let Some(path) = &s.path else { continue };
+            if let Some(like) = keys.get(&s.start).cloned() {
+                keys.insert(path.clone(), like);
+            }
+        }
+        Ok(keys)
     }
 
     /// What a function of two-mode graphs reads for an edge table between two
@@ -2301,10 +2504,7 @@ impl GraphFunctions {
             })
         };
         let types = [end_type(ends[0])?, end_type(ends[1])?];
-        let source_of = |t: &TableReference| match self.registry.file_table(&def.name, t) {
-            Some(provider) => Ok(provider_as_source(provider)),
-            None => self.table_source(t, context),
-        };
+        let source_of = |t: &TableReference| self.read_as(&def.name, t, context);
         let (sides, keys) = sides::sides(tables, types.each_ref(), &source_of)?;
         if sides[0].id_type == sides[1].id_type {
             return Ok((edges, keys, sides));
@@ -2348,7 +2548,8 @@ impl GraphFunctions {
             },
             _ => return Err(graph_table_usage()),
         };
-        let pattern = paths_of_single_edges(super::pattern::parse(&body)?, context)?;
+        let (pattern, kept) = paths_of_several_edges(super::pattern::parse(&body)?, context)?;
+        let pattern = paths_of_single_edges(pattern, context)?;
         let graph = self.graph(&pattern.graph)?;
         let _inside = InPattern::set(true);
         let analysis = self.analyze(&pattern, &graph, context)?;
@@ -2374,9 +2575,7 @@ impl GraphFunctions {
         // `LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` subquery, where
         // the outer `p` is in scope (URSA-141): refused before DataFusion's
         // physical planner meets the outer reference.
-        if plan.exists(|node| Ok(node.contains_outer_reference()))? {
-            return Err(DataFusionError::Plan(OUTSIDE_REFERENCE.to_string()));
-        }
+        let plan = keep_paths(plan, &kept)?;
         let plan = LogicalPlanBuilder::from(plan);
         let plan = match alias {
             Some(_) => plan.build()?,
@@ -2449,9 +2648,26 @@ impl GraphFunctions {
         table: &TableReference,
         context: &dyn RelationPlannerContext,
     ) -> Result<Arc<dyn TableSource>> {
-        match self.registry.file_table(&graph.name, table) {
-            Some(provider) => Ok(provider_as_source(provider)),
-            None => self.table_source(table, context),
+        self.read_as(&graph.name, table, context)
+    }
+
+    /// The table `table` as the graph called `graph` reads it: a file the
+    /// graph opened when it was created, or else the session's table; with
+    /// the columns the graph derives from its keys of several columns (see
+    /// [`super::composite`]).
+    fn read_as(
+        &self,
+        graph: &str,
+        table: &TableReference,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<Arc<dyn TableSource>> {
+        let source = match self.registry.file_table(graph, table) {
+            Some(provider) => provider_as_source(provider),
+            None => self.table_source(table, context)?,
+        };
+        match self.registry.get(graph) {
+            Some(def) => super::composite::keyed_source(&def, table, source),
+            None => Ok(source),
         }
     }
 
@@ -2658,7 +2874,10 @@ impl GraphFunctions {
             .filter_map(|s| s.path.clone())
             .collect();
         let mut used: HashMap<String, PathColumns> = HashMap::new();
+        // Keys of several columns are given as structs (URSA-143).
+        let keys = self.key_structs(graph, lowered, context)?;
         for (condition, _) in &mut conditions {
+            key_structs(condition, &keys, context)?;
             super::predicates::rewrite(condition, lowered, graph, context)?;
             path_functions(condition, &paths, &mut used, context)?;
         }
@@ -2682,6 +2901,16 @@ impl GraphFunctions {
                     };
                 }
             }
+            if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
+                let written = expr.to_string();
+                if key_struct_of(expr, &keys, context).is_some() {
+                    *item = ast::SelectItem::ExprWithAlias {
+                        expr: expr.clone(),
+                        alias: ast::Ident::with_quote('"', written),
+                    };
+                }
+            }
+            key_structs(item, &keys, context)?;
             super::predicates::rewrite(item, lowered, graph, context)?;
             path_functions(item, &paths, &mut used, context)?;
         }
@@ -3113,7 +3342,9 @@ impl GraphFunctions {
                         };
                         // An edge's row number is not one of its properties.
                         let of_var = |(q, f): &(Option<&TableReference>, &Arc<Field>)| {
-                            of_var(&(*q, *f)) && f.name() != super::edge_rows::EDGE_ROW
+                            of_var(&(*q, *f))
+                                && f.name() != super::edge_rows::EDGE_ROW
+                                && !super::composite::is_derived(f.name())
                         };
                         let columns: Vec<Expr> = match lowered.shared.get(&var) {
                             // A variable over several tables: the properties
@@ -3446,6 +3677,64 @@ fn conjuncts(expr: &ast::Expr) -> Vec<&ast::Expr> {
     }
 }
 
+/// The variable of `expr` and the struct its ids are given as, when `expr`
+/// is `element_id(a)` of a node or `vertices(p)` of a path whose keys have
+/// several columns (`keys`: a NULL of the struct, by variable).
+fn key_struct_of<'a>(
+    expr: &ast::Expr,
+    keys: &'a HashMap<String, ast::Expr>,
+    context: &dyn RelationPlannerContext,
+) -> Option<&'a ast::Expr> {
+    let ast::Expr::Function(f) = expr else {
+        return None;
+    };
+    let [name] = f.name.0.as_slice() else {
+        return None;
+    };
+    let function = name.as_ident()?.value.to_lowercase();
+    if !matches!(function.as_str(), "element_id" | "vertices") {
+        return None;
+    }
+    let FunctionArguments::List(list) = &f.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(var)))] =
+        list.args.as_slice()
+    else {
+        return None;
+    };
+    keys.get(&context.normalize_ident(var.clone()))
+}
+
+/// Wrap each `element_id(a)` and `vertices(p)` in `node` whose ids are keys
+/// of several columns, so that it gives them as structs: the call is left
+/// inside for the rewrites after this one.
+fn key_structs<V: VisitMut>(
+    node: &mut V,
+    keys: &HashMap<String, ast::Expr>,
+    context: &dyn RelationPlannerContext,
+) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let _ = visit_expressions_mut(node, |expr: &mut ast::Expr| {
+        if let Some(like) = key_struct_of(expr, keys, context) {
+            let call = format!("{}(NULL, NULL)", super::composite::DECODE);
+            if let Ok(ast::Expr::Function(mut f)) = parse_sql_expr(&call) {
+                if let FunctionArguments::List(list) = &mut f.args {
+                    list.args = vec![
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr.clone())),
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(like.clone())),
+                    ];
+                }
+                *expr = ast::Expr::Function(f);
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    Ok(())
+}
+
 /// Rewrite each path function in `node` (`path_length(p)`, `vertices(p)`,
 /// `edges(p)`, `element_id(p)`) to the column of `p`'s relation it reads,
 /// and note in `used` which columns each path needs.
@@ -3508,6 +3797,374 @@ fn path_functions<V: VisitMut>(
         ControlFlow::Break(e) => Err(e),
         ControlFlow::Continue(()) => Ok(()),
     }
+}
+
+/// What a selector keeps of a path of several edges (see
+/// [`paths_of_several_edges`]): per pair of the path's first and last nodes,
+/// its `k` shortest matches, or every one as short as the shortest.
+#[derive(Debug, Clone, PartialEq)]
+struct KeptPath {
+    /// `ANY SHORTEST`, `ANY`, `ANY k`, `SHORTEST k`; `None` is `ALL SHORTEST`.
+    k: Option<u32>,
+}
+
+/// The columns a kept path adds to the pattern's `COLUMNS`, for
+/// [`keep_paths`] to read and drop: `__ursa_keep_<i>_<what>`.
+const KEPT: &str = "__ursa_keep_";
+
+fn kept_column(i: usize, what: &str) -> String {
+    format!("{KEPT}{i}_{what}")
+}
+
+/// `pattern` with each path of several edges that is searched (it has a
+/// quantified edge beside others, and a path variable or a selector; or a
+/// selector over single edges) written as paths the planner has: one of its
+/// own for each quantified edge, searched between the two nodes at its ends,
+/// and the single edges between them joined (URSA-34).
+///
+/// `p = ANY SHORTEST (a)-[k]->*(b)-[s]->(c)` is then `ANY SHORTEST
+/// (a)-[k]->*(b), (b)-[s]->(c)`: the shortest path from `a` to each `b`, and
+/// the edges from there. A shortest path from `a` to `c` is among those rows,
+/// since the part of it up to its `b` is a shortest path to that `b`; so the
+/// selector keeps, per `a` and `c`, the shortest of the rows (a [`KeptPath`],
+/// applied by [`keep_paths`] to the planned match). The same holds for the
+/// `k` shortest and for `ALL SHORTEST`. It does not hold for a path mode:
+/// the shortest trail to `c` may leave a longer way to `b`, so a mode over
+/// several edges stays refused.
+///
+/// The path's functions are read from its parts: `path_length(p)` is the sum
+/// of the parts' lengths, `vertices(p)` and `edges(p)` are their lists, one
+/// after another.
+fn paths_of_several_edges(
+    mut pattern: super::pattern::Pattern,
+    context: &dyn RelationPlannerContext,
+) -> Result<(super::pattern::Pattern, Vec<KeptPath>)> {
+    use super::pattern::{Element, Mode, PathPattern, Selector, Spec, PATH_ELEMENT};
+    let split = |path: &PathPattern| {
+        let edges = path
+            .elements
+            .iter()
+            .filter(|e| matches!(e, Element::Edge(..)));
+        let quantified = edges
+            .clone()
+            .any(|e| matches!(e, Element::Edge(_, _, Some(_))));
+        path.mode == Mode::Walk
+            && edges.count() > 1
+            && (path.selector != Selector::All || (path.var.is_some() && quantified))
+    };
+    if !pattern.paths.iter().any(split) {
+        return Ok((pattern, Vec::new()));
+    }
+    let quoted = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+    let id = |v: &str| format!("element_id({})", quoted(v));
+    let mut unnamed = 0;
+    let mut kept: Vec<KeptPath> = Vec::new();
+    // Per path variable: its length, its vertices and its edges, as SQL.
+    let mut functions: BTreeMap<String, [String; 3]> = BTreeMap::new();
+    // The variables inside a kept path, and the path's own name: a condition
+    // after the pattern may not read them (see below).
+    let mut inside: BTreeMap<String, String> = BTreeMap::new();
+    let mut columns: Vec<String> = Vec::new();
+    let paths = std::mem::take(&mut pattern.paths);
+    let alone = paths.len() == 1;
+    for mut path in paths {
+        if !split(&path) {
+            pattern.paths.push(path);
+            continue;
+        }
+        let shown = match path.selector {
+            Selector::All => "a path variable",
+            Selector::AllShortest => "ALL SHORTEST",
+            Selector::Shortest(_) => "ANY SHORTEST",
+        };
+        if path.selector != Selector::All && !alone {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: {shown} over a path of several edges must be the only path of the MATCH for now; a selector on a path that is one edge between two nodes, as ANY SHORTEST (a)-[e]->*(b), can stand beside other paths"
+            )));
+        }
+        let mut name = |spec: &mut Spec| {
+            spec.var
+                .get_or_insert_with(|| {
+                    unnamed += 1;
+                    format!("{PATH_ELEMENT}s{unnamed}")
+                })
+                .clone()
+        };
+        let named: Vec<bool> = path
+            .elements
+            .iter()
+            .map(|e| match e {
+                Element::Node(spec) | Element::Edge(spec, ..) => spec.var.is_some(),
+            })
+            .collect();
+        // The path's parts: the fixed edges so far, and each searched edge.
+        let mut run: Vec<Element> = Vec::new();
+        let mut parts: Vec<PathPattern> = Vec::new();
+        let joined = |run: Vec<Element>| PathPattern {
+            var: None,
+            selector: Selector::All,
+            mode: Mode::Walk,
+            elements: run,
+        };
+        let mut fixed = 0usize;
+        let (mut lengths, mut vertices, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+        let mut names: Vec<String> = Vec::new();
+        let mut elements = std::mem::take(&mut path.elements).into_iter();
+        let Some(Element::Node(mut first)) = elements.next() else {
+            unreachable!("a path starts with a node")
+        };
+        let start = name(&mut first);
+        names.push(start.clone());
+        vertices.push(format!("make_array({})", id(&start)));
+        run.push(Element::Node(first));
+        let mut end = start.clone();
+        while let (
+            Some(Element::Edge(mut edge, direction, quantifier)),
+            Some(Element::Node(mut node)),
+        ) = (elements.next(), elements.next())
+        {
+            let edge_name = name(&mut edge);
+            let node_name = name(&mut node);
+            names.push(edge_name.clone());
+            names.push(node_name.clone());
+            let again = Element::Node(Spec {
+                var: Some(node_name.clone()),
+                ..Spec::default()
+            });
+            match quantifier {
+                None => {
+                    fixed += 1;
+                    edges.push(format!("make_array({})", id(&edge_name)));
+                    vertices.push(format!("make_array({})", id(&node_name)));
+                    run.push(Element::Edge(edge, direction, None));
+                    run.push(Element::Node(node));
+                }
+                Some(_) => {
+                    let part = name(&mut Spec::default());
+                    // The node before it: written here if no fixed edge has it.
+                    let before = match run.len() {
+                        1 => run.pop().expect("one"),
+                        _ => {
+                            parts.push(joined(std::mem::take(&mut run)));
+                            Element::Node(Spec {
+                                var: Some(end.clone()),
+                                ..Spec::default()
+                            })
+                        }
+                    };
+                    lengths.push(format!("path_length({})", quoted(&part)));
+                    edges.push(format!("edges({})", quoted(&part)));
+                    vertices.push(format!(
+                        "array_slice(vertices({p}), 2, path_length({p}) + 1)",
+                        p = quoted(&part)
+                    ));
+                    parts.push(PathPattern {
+                        var: Some(part),
+                        selector: path.selector,
+                        mode: Mode::Walk,
+                        elements: vec![
+                            before,
+                            Element::Edge(edge, direction, quantifier),
+                            Element::Node(node),
+                        ],
+                    });
+                    run.push(again);
+                }
+            }
+            end = node_name;
+        }
+        if run.len() > 1 {
+            parts.push(joined(run));
+        }
+        pattern.paths.extend(parts);
+
+        lengths.insert(0, format!("CAST({fixed} AS BIGINT)"));
+        let length = format!("({})", lengths.join(" + "));
+        let list = |parts: &[String]| match parts {
+            [one] => one.clone(),
+            _ => format!("array_concat({})", parts.join(", ")),
+        };
+        let (vertices, edges) = (list(&vertices), list(&edges));
+        if path.selector != Selector::All {
+            let i = kept.len();
+            for (what, sql) in [
+                ("start", id(&start)),
+                ("end", id(&end)),
+                ("length", length.clone()),
+                ("edges", edges.clone()),
+            ] {
+                columns.push(format!("{sql} AS {}", quoted(&kept_column(i, what))));
+            }
+            kept.push(KeptPath {
+                k: match path.selector {
+                    Selector::Shortest(k) => Some(k),
+                    _ => None,
+                },
+            });
+            let last = names.len() - 1;
+            for (at, var) in names.iter().enumerate() {
+                if at != 0 && at != last && named[at] {
+                    inside.insert(var.clone(), shown.to_string());
+                }
+            }
+            if let Some(var) = &path.var {
+                inside.insert(var.clone(), shown.to_string());
+            }
+        }
+        if let Some(var) = path.var {
+            if names.contains(&var) || functions.contains_key(&var) {
+                return Err(plan(format!(
+                    "in GRAPH_TABLE: '{var}' names a path and another variable; give the path its own name"
+                )));
+            }
+            functions.insert(var, [length, vertices, edges]);
+        }
+    }
+
+    // A condition after the pattern is read of the paths the selector kept.
+    // One on the path's two ends, or on another path, is as well read first,
+    // and the search then starts from the nodes it names; one on a node or
+    // an edge inside the path, or on the path itself, is not.
+    if let Some(condition) = &pattern.condition {
+        let expr = parse_sql_expr(condition)?;
+        let mut read: Option<String> = None;
+        let _ = ast::visit_expressions(&expr, |e: &ast::Expr| {
+            let ident = match e {
+                ast::Expr::Identifier(i) => Some(i),
+                ast::Expr::CompoundIdentifier(parts) => parts.first(),
+                _ => None,
+            };
+            if let Some(var) = ident.map(|i| context.normalize_ident(i.clone())) {
+                if inside.contains_key(&var) {
+                    read = Some(var);
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(var) = read {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: the condition after the pattern reads '{var}', inside a path of several edges with {}, which is not supported yet: it would be read of the paths kept. A condition in the element, as (b WHERE …), is read before they are chosen; one on the path's first and last nodes can stay where it is",
+                inside[&var]
+            )));
+        }
+    }
+
+    let mut items = parse_select_items(&pattern.columns)?;
+    for item in &mut items {
+        // An unnamed path function is named as written: `path_length(p)`.
+        if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
+            if path_function(expr, context).is_some_and(|(_, p)| functions.contains_key(&p)) {
+                *item = ast::SelectItem::ExprWithAlias {
+                    expr: expr.clone(),
+                    alias: ast::Ident::with_quote('"', expr.to_string()),
+                };
+            }
+        }
+        several_edge_path_functions(item, &functions, context)?;
+    }
+    let mut items: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+    items.extend(columns);
+    pattern.columns = items.join(", ");
+    let mut conditions: Vec<&mut String> = pattern.condition.iter_mut().collect();
+    for path in &mut pattern.paths {
+        for element in &mut path.elements {
+            let (Element::Node(spec) | Element::Edge(spec, ..)) = element;
+            conditions.extend(spec.condition.iter_mut());
+        }
+    }
+    for condition in conditions {
+        let mut expr = parse_sql_expr(condition)?;
+        several_edge_path_functions(&mut expr, &functions, context)?;
+        *condition = expr.to_string();
+    }
+    Ok((pattern, kept))
+}
+
+/// Rewrite each path function of a path in `functions` (its length, its
+/// vertices and its edges, as SQL) in `node`: see [`paths_of_several_edges`].
+fn several_edge_path_functions<V: VisitMut>(
+    node: &mut V,
+    functions: &BTreeMap<String, [String; 3]>,
+    context: &dyn RelationPlannerContext,
+) -> Result<()> {
+    let flow = visit_expressions_mut(node, |expr: &mut ast::Expr| {
+        let Some((function, path)) = path_function(expr, context) else {
+            return ControlFlow::Continue(());
+        };
+        let Some([length, vertices, edges]) = functions.get(&path) else {
+            return ControlFlow::Continue(());
+        };
+        let sql = match function {
+            "path_length" => length,
+            "vertices" => vertices,
+            "edges" => edges,
+            _ => {
+                return ControlFlow::Break(plan(format!(
+                    "in GRAPH_TABLE: element_id({path}) of a path of several edges is not supported yet; use vertices({path}) and edges({path})"
+                )))
+            }
+        };
+        match parse_sql_expr(sql) {
+            Ok(new) => {
+                *expr = new;
+                ControlFlow::Continue(())
+            }
+            Err(e) => ControlFlow::Break(e),
+        }
+    });
+    match flow {
+        ControlFlow::Break(e) => Err(e),
+        ControlFlow::Continue(()) => Ok(()),
+    }
+}
+
+/// `plan`, the match of a pattern [`paths_of_several_edges`] rewrote, with
+/// only the rows each selector keeps, and without the columns it read.
+fn keep_paths(plan: LogicalPlan, kept: &[KeptPath]) -> Result<LogicalPlan> {
+    use datafusion::functions_window::expr_fn::{rank, row_number};
+    use datafusion::logical_expr::ExprFunctionExt;
+    if kept.is_empty() {
+        return Ok(plan);
+    }
+    let shown: Vec<Expr> = plan
+        .schema()
+        .iter()
+        .filter(|(_, field)| !field.name().starts_with(KEPT))
+        .map(|(qualifier, field)| Expr::Column(Column::new(qualifier.cloned(), field.name())))
+        .collect();
+    let mut plan = LogicalPlanBuilder::from(plan);
+    for (i, path) in kept.iter().enumerate() {
+        let read = |what: &str| Expr::Column(Column::from_name(kept_column(i, what)));
+        let pair = vec![read("start"), read("end")];
+        let place = kept_column(i, "place");
+        let (window, most) = match path.k {
+            // The first by its edges among paths as short: any, but the same
+            // one each time.
+            Some(k) => (
+                row_number()
+                    .partition_by(pair)
+                    .order_by(vec![
+                        read("length").sort(true, false),
+                        read("edges").sort(true, false),
+                    ])
+                    .build()?,
+                k,
+            ),
+            None => (
+                rank()
+                    .partition_by(pair)
+                    .order_by(vec![read("length").sort(true, false)])
+                    .build()?,
+                1,
+            ),
+        };
+        plan = plan.window(vec![window.alias(&place)])?.filter(
+            Expr::Column(Column::from_name(&place))
+                .lt_eq(datafusion::logical_expr::lit(u64::from(most))),
+        )?;
+    }
+    plan.project(shown)?.build()
 }
 
 /// `pattern` with each path variable over several single edges, `p =
@@ -4064,10 +4721,11 @@ impl GraphFunctions {
     ) -> Result<LogicalPlan> {
         let table = graph.edges.table.clone();
         // A file path the graph opened when it was created.
-        if let Some(file) = self.registry.file_table(&graph.name, &table) {
-            return super::edges_plan_from(graph, provider_as_source(file));
+        if self.registry.file_table(&graph.name, &table).is_some() {
+            let file = self.read_as(&graph.name, &table, context)?;
+            return super::edges_plan_from(graph, file);
         }
-        let source = self.table_source(&table, context).map_err(|e| {
+        let source = self.read_as(&graph.name, &table, context).map_err(|e| {
             plan(format!(
                 "graph '{}': its edge table cannot be read: {}",
                 graph.name,
@@ -4710,7 +5368,7 @@ fn explain_field_error(
         let vars: Vec<&String> = nodes.iter().chain(&edges).collect();
         return plan(format!(
             "in GRAPH_TABLE: '{var}' is not a variable of the pattern; its variables are {}. \
-             A GRAPH_TABLE cannot refer to tables outside it yet; join on its output columns instead",
+             To read a table before it in the FROM, write LATERAL GRAPH_TABLE (…)",
             vars.iter()
                 .map(|v| v.as_str())
                 .collect::<Vec<_>>()

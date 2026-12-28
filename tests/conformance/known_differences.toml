@@ -8,12 +8,6 @@
 #       numeric-reference (a different reference result), bug (needs an open issue)
 
 [[difference]]
-id     = "ddl/3"
-kind   = "unsupported"
-reason = "Keys of more than one column."
-error  = "multi-column keys are not supported yet"
-
-[[difference]]
 id     = "match/8"
 kind   = "deliberate"
 reason = "The standard matches nothing; Ursa refuses the pattern, as DuckPGQ does, because it is almost always a typo (#410)."
@@ -33,20 +27,6 @@ reason = "Every edge of an Ursa graph is directed, so ~[e]~ is refused with a po
 error  = "Ursa's edges are directed; use -\\[e\\]- to follow them either way"
 
 [[difference]]
-id     = "path/7"
-kind   = "unsupported"
-issue  = 414
-reason = "A selector, path mode or path variable on a path of several edges (#414, B3)."
-error  = "must be one edge between two nodes for now"
-
-[[difference]]
-id     = "keep/4"
-kind   = "unsupported"
-issue  = 414
-reason = "KEEP over a pattern of several paths; write the selector before each path."
-error  = "KEEP over several path patterns is not supported yet"
-
-[[difference]]
 id     = "rows/2"
 kind   = "unsupported"
 issue  = 414
@@ -54,31 +34,17 @@ reason = "ONE ROW PER VERTEX and ONE ROW PER STEP (#414, B6)."
 error  = "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet"
 
 [[difference]]
-id     = "errors/3"
-kind   = "unsupported"
-issue  = 414
-reason = "A GRAPH_TABLE that refers to tables outside it."
-error  = "GRAPH_TABLE cannot refer to tables outside it yet"
-
-[[difference]]
 id     = "errors/4"
-kind   = "unsupported"
+kind   = "deliberate"
 issue  = 414
-reason = "A GRAPH_TABLE that refers to tables outside it."
-error  = "GRAPH_TABLE cannot refer to tables outside it yet"
+reason = "A GRAPH_TABLE reads the tables before it when it is written LATERAL GRAPH_TABLE, as a subquery must be; without the word, a name from outside is taken for a misspelled variable."
+error  = "is not a variable of the pattern; .* write LATERAL GRAPH_TABLE"
 
 [[difference]]
 id     = "duckpgq/pagerank/1"
 kind   = "numeric-reference"
 issue  = 298
 reason = "Results stay pinned to NetworkX (decided 2026-11-06): Ursa's scores sum to 1, DuckPGQ's to 0.94. Every DuckPGQ score is Ursa's times about 0.94, node 4's too, whose score is only the teleport term (it has no in-edges); no node here lacks out-edges, so dangling nodes are not the cause. The order of the nodes is the same (duckpgq/pagerank/2)."
-
-[[difference]]
-id     = "errors/9"
-kind   = "unsupported"
-issue  = 414
-reason = "A GRAPH_TABLE that refers to tables outside it, here through a LATERAL subquery (URSA-141). It used to reach DataFusion's physical planner."
-error  = "GRAPH_TABLE cannot refer to tables outside it yet"
 
 [[difference]]
 id     = "duckpgq/dijkstra/1"
@@ -110,12 +76,6 @@ id     = "docs/home/12"
 kind   = "deliberate"
 reason = "A GRAPH_TABLE without COLUMNS returns every named node's and edge's properties in Ursa, as COLUMNS (*) does (#413). DuckPGQ on DuckDB 2.0 returns only the nodes'. Whether to follow is open; see the PR for URSA-142."
 
-
-[[difference]]
-id     = "docs/property_graph/4"
-kind   = "unsupported"
-reason = "Keys of more than one column."
-error  = "multi-column keys are not supported yet"
 
 
 

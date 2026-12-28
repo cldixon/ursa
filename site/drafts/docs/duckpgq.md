@@ -200,10 +200,10 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | `vertices(p)`, and the vertices in `element_id(p)` | Each vertex's `rowid` | Each node's key, as `element_id(a)` is; `edges(p)` is the edges' rows in both |
 | `KEY (a, b)` on a vertex or edge table | Keys of several columns | Not supported yet |
 | `ONE ROW PER VERTEX` or `ONE ROW PER STEP` | Supported by the standard | Not supported yet |
-| `KEEP` over a pattern of several paths, a selector on a path of several edges | Supported by the standard | Not supported yet; write the selector before a path of one edge |
+| `KEEP` over a pattern of several paths, a selector on a path of several edges | Supported by the standard | Supported (a path mode on a path of several edges is not yet) |
 | A quantified edge that can be a row of several edge tables | Supported | Refused: give the edge a label |
 | `element_id(e)` of an edge read by a join | Supported | Only the edges of a searched path have one yet |
-| `LATERAL GRAPH_TABLE`, or a pattern that refers to a table outside it | Supported by the standard | Not supported yet; join on the output columns instead |
+| `LATERAL GRAPH_TABLE`, a pattern that reads the tables before it | Supported by the standard | Supported, with the word `LATERAL`: one match per row |
 
 Each "not supported yet" is an error that says so; none is a wrong answer.
 
