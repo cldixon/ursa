@@ -42,6 +42,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **`ONE ROW PER VERTEX` and `ONE ROW PER STEP` in `GRAPH_TABLE`** (URSA-34).
+  After the pattern, `ONE ROW PER STEP (x, e, y)` returns a row for each step
+  of a match's path in place of one row for the match: a vertex, the edge
+  followed from it and the vertex it leads to, under the names given, which
+  `COLUMNS` reads like the pattern's variables (`x.name`, `e.amount`, `y.*`).
+  `ONE ROW PER VERTEX (x)` returns a row for each vertex. `element_number(x)`
+  is the element's place in the path (vertices 1, 3, 5, the edges between
+  them 2, 4) and `element_id(x)` its key or edge row. `COLUMNS` still reads
+  the pattern's own variables, path functions, aggregates over a path's edges
+  and `MATCHNUM()`. A path of no edges has one step, with a NULL edge and
+  second vertex. With several paths in the `MATCH`, `IN (p)` names the one.
+  The path's vertices must be rows of one table, and for steps its edges too;
+  otherwise the clause is refused with a pointer to `vertices(p)` and
+  `edges(p)`. Before, both clauses were refused.
 - **Aggregates over the edges of a path** (URSA-34). In `COLUMNS`, an
   aggregate that reads a quantified edge is over the edges of each path:
   `MATCH p = ALL SHORTEST (a)-[e]->*(b) COLUMNS (vertices(p), sum(e.weight) AS

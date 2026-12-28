@@ -529,6 +529,11 @@ async fn the_pattern_matching_page_examples() {
             .to_string(),
         // Aggregates over the path's edges are new values.
         format!("members: path_nodes karate members p\nties:\nhighest:\n{search}"),
+        // ONE ROW PER STEP: the step's vertices are nodes of the graph.
+        "place:\nmember: node karate members x\nnext_member: node karate members y\n\
+         club: property karate members y\nursa.pattern = [{\"directed\":false,\"edge\":\"e\",\
+         \"from\":\"a\",\"label\":\"ties\",\"max\":null,\"min\":0,\"to\":\"b\"}]"
+            .to_string(),
         format!("steps:\n{search}"),
         // LATERAL: the pattern's description comes through the join.
         "n:\nnear:\nursa.pattern = [{\"directed\":false,\"edge\":\"e\",\"from\":\"a\",\

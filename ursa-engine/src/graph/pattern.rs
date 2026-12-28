@@ -107,6 +107,35 @@ pub struct Pattern {
     pub condition: Option<String>,
     /// The `COLUMNS` list, as written (without its parentheses).
     pub columns: String,
+    /// `ONE ROW PER VERTEX` or `ONE ROW PER STEP`, if written.
+    pub rows: Option<Rows>,
+}
+
+/// `ONE ROW PER VERTEX (x)` and `ONE ROW PER STEP (x, e, y)`, with `IN (p)`
+/// if written: a row for each vertex, or each step, of a path of the match,
+/// in place of one row for the match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rows {
+    /// The variables: the vertex; or a step's first vertex, edge and second
+    /// vertex.
+    pub vars: Vec<String>,
+    /// The path whose vertices or steps they are, when `IN` names it.
+    pub path: Option<String>,
+}
+
+impl Rows {
+    /// Whether it is `ONE ROW PER STEP`.
+    pub fn step(&self) -> bool {
+        self.vars.len() == 3
+    }
+
+    /// The clause, as messages name it.
+    pub fn clause(&self) -> &'static str {
+        match self.step() {
+            true => "ONE ROW PER STEP",
+            false => "ONE ROW PER VERTEX",
+        }
+    }
 }
 
 /// One path of a `MATCH`: `[p =] [selector] [mode] (a)-[e]->…(b)`.
@@ -616,6 +645,7 @@ fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
     let mut condition = None;
     let mut keep: Option<(Selector, Mode)> = None;
     let mut rows = false;
+    let mut per: Option<Rows> = None;
     loop {
         if t.is_word(0, "WHERE") {
             if condition.is_some() {
@@ -653,7 +683,9 @@ fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
             }
             t.next();
             if t.is_word(0, "VERTEX") || t.is_word(0, "STEP") {
-                return pattern_err(ONE_ROW_PER_VERTEX);
+                per = Some(parse_rows(t)?);
+                rows = true;
+                continue;
             }
             if !t.is_word(0, "MATCH") {
                 return pattern_err(format!(
@@ -695,12 +727,16 @@ fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
         if t.peek(0).is_some() {
             return pattern_err(format!("unexpected {} after COLUMNS (…)", t.found()));
         }
-        match columns.as_str() {
-            "*" => all_properties(&paths, "COLUMNS (*)")?,
+        match (columns.as_str(), &per) {
+            ("*", Some(rows)) => properties_of(rows.vars.iter().map(String::as_str)),
+            ("*", None) => all_properties(&paths, "COLUMNS (*)")?,
             _ => columns,
         }
     } else if t.peek(0).is_none() {
-        all_properties(&paths, "a GRAPH_TABLE without COLUMNS")?
+        match &per {
+            Some(rows) => properties_of(rows.vars.iter().map(String::as_str)),
+            None => all_properties(&paths, "a GRAPH_TABLE without COLUMNS")?,
+        }
     } else {
         if let Some(token) = t.peek(0) {
             if let Some(clause) = unsupported_clause(token, t.peek(1).unwrap_or(&Token::EOF)) {
@@ -717,11 +753,60 @@ fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
         paths,
         condition,
         columns,
+        rows: per,
     })
 }
 
-/// The refusal of `ONE ROW PER VERTEX` and `ONE ROW PER STEP`.
-const ONE_ROW_PER_VERTEX: &str = "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet; return vertices(p) or edges(p) in COLUMNS and unnest them";
+/// `VERTEX (x) [IN (p)]` or `STEP (x, e, y) [IN (p)]`, after `ONE ROW PER`.
+fn parse_rows(t: &mut Tokens<'_>) -> Result<Rows> {
+    let step = t.is_word(0, "STEP");
+    t.next();
+    let (clause, form) = match step {
+        true => ("ONE ROW PER STEP", "ONE ROW PER STEP (x, e, y)"),
+        false => ("ONE ROW PER VERTEX", "ONE ROW PER VERTEX (x)"),
+    };
+    if t.peek(0) != Some(&Token::LParen) {
+        return pattern_err(format!(
+            "{clause} names its variables, as {form}; found {}",
+            t.found()
+        ));
+    }
+    t.next();
+    let mut vars = vec![t.identifier("a variable")?];
+    while t.eat(&Token::Comma) {
+        vars.push(t.identifier("a variable")?);
+    }
+    t.expect(&Token::RParen, "')' after the variables")?;
+    if vars.len() != if step { 3 } else { 1 } {
+        return pattern_err(match step {
+            true => "ONE ROW PER STEP takes three variables, a step's first vertex, its edge and its second vertex, as ONE ROW PER STEP (x, e, y)",
+            false => "ONE ROW PER VERTEX takes one variable, as ONE ROW PER VERTEX (x)",
+        });
+    }
+    for (i, var) in vars.iter().enumerate() {
+        if vars[..i].contains(var) {
+            return pattern_err(format!("{clause} names '{var}' twice"));
+        }
+    }
+    let mut path = None;
+    if t.is_word(0, "IN") {
+        t.next();
+        t.expect(&Token::LParen, "'(' after IN")?;
+        path = Some(t.identifier("a path variable")?);
+        if t.eat(&Token::Comma) {
+            return pattern_err(format!("{clause} … IN takes one path for now, as IN (p)"));
+        }
+        t.expect(&Token::RParen, "')' after the path variable")?;
+    }
+    Ok(Rows { vars, path })
+}
+
+/// `"a".*, "b".*`: every property of each of `vars`.
+fn properties_of<'a>(vars: impl Iterator<Item = &'a str>) -> String {
+    vars.map(|v| format!("\"{}\".*", v.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// `COLUMNS (*)`, and `COLUMNS` left out: every property of each named node
 /// and edge, in the order they first appear (`a.*, k.*, b.*`). An edge that
@@ -752,11 +837,7 @@ fn all_properties(paths: &[PathPattern], what: &str) -> Result<String> {
             "{what} returns the properties of the pattern's named nodes and edges, and it names none; name one, as (a:person), or list what to return, as COLUMNS (a.id)"
         ));
     }
-    Ok(vars
-        .iter()
-        .map(|v| format!("\"{}\".*", v.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", "))
+    Ok(properties_of(vars.into_iter()))
 }
 
 /// A path: `[p =] [selector] [mode [PATH | PATHS]]`, then a node, then edges
@@ -2591,7 +2672,8 @@ fn lower_one(
                 edge: named(&step.edge),
                 label: bindings[&step.edge].edge.expect("resolved").name.clone(),
                 quantifier: step.quantifier.map(|q| (q.min, q.max)),
-                path: pattern.paths[step.path].var.clone(),
+                // A path the planner named (`__ursa_…`) is unnamed here.
+                path: pattern.paths[step.path].var.as_deref().and_then(named),
             }
         })
         .collect();
@@ -2750,7 +2832,7 @@ fn contradiction(
 /// The columns an element table exposes, as (column, property name): `None`
 /// when every label exposes every column under its own name; else its
 /// labels' properties, plus the `needed` key or endpoint columns.
-fn properties(
+pub(super) fn properties(
     table: &TableReference,
     labels: &[Label],
     needed: &[&str],
@@ -3118,12 +3200,20 @@ mod tests {
                 "KEEP takes a path selector or path mode",
             ),
             (
-                "g MATCH (a)-[e]->*(b) ONE ROW PER STEP (v1, e, v2) COLUMNS (a.id)",
-                "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet; return vertices(p) or edges(p)",
+                "g MATCH (a)-[e]->*(b) ONE ROW PER STEP (v1, v2) COLUMNS (a.id)",
+                "ONE ROW PER STEP takes three variables",
             ),
             (
-                "g MATCH (a)-[e]->*(b) ONE ROW PER VERTEX (v) COLUMNS (a.id)",
-                "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet",
+                "g MATCH (a)-[e]->*(b) ONE ROW PER VERTEX COLUMNS (a.id)",
+                "ONE ROW PER VERTEX names its variables, as ONE ROW PER VERTEX (x)",
+            ),
+            (
+                "g MATCH (a)-[e]->*(b) ONE ROW PER STEP (x, s, x) COLUMNS (a.id)",
+                "ONE ROW PER STEP names 'x' twice",
+            ),
+            (
+                "g MATCH p = (a)-[e]->*(b) ONE ROW PER VERTEX (x) IN (p, q) COLUMNS (a.id)",
+                "IN takes one path for now",
             ),
             (
                 "g MATCH (a WHERE a.id = 1 KEEP TRAIL)-[e]->*(b) COLUMNS (a.id)",
@@ -3133,6 +3223,19 @@ mod tests {
             let message = parse(body).unwrap_err().to_string();
             assert!(message.contains(expected), "{body}\n{message}");
         }
+        // ONE ROW PER VERTEX and STEP: the variables, and the path if named.
+        let p = parse("g MATCH p = (a)-[e]->*(b) ONE ROW PER STEP (x, s, y) IN (p)").unwrap();
+        assert_eq!(
+            p.rows,
+            Some(Rows {
+                vars: vec!["x".to_string(), "s".to_string(), "y".to_string()],
+                path: Some("p".to_string()),
+            })
+        );
+        assert_eq!(p.columns, "\"x\".*, \"s\".*, \"y\".*");
+        let p = parse("g MATCH (a)-[e]->*(b) WHERE a.id = 1 ONE ROW PER VERTEX (v) COLUMNS (v.id)");
+        let rows = p.unwrap().rows.expect("the clause");
+        assert_eq!((rows.clause(), rows.path), ("ONE ROW PER VERTEX", None));
     }
 
     #[test]

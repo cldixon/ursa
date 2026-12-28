@@ -27,13 +27,6 @@ reason = "Every edge of an Ursa graph is directed, so ~[e]~ is refused with a po
 error  = "Ursa's edges are directed; use -\\[e\\]- to follow them either way"
 
 [[difference]]
-id     = "rows/2"
-kind   = "unsupported"
-issue  = 414
-reason = "ONE ROW PER VERTEX and ONE ROW PER STEP (#414, B6)."
-error  = "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet"
-
-[[difference]]
 id     = "errors/4"
 kind   = "deliberate"
 issue  = 414
