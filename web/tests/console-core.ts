@@ -15,7 +15,8 @@
 //   row picked in the table is ringed in the graph, with its values beside it;
 // - the layout: the result has the window; the query minimizes and widens, the
 //   panels open and close, one button clears all of it and brings it back,
-//   and what is open is kept; the drawing is fitted to what is clear;
+//   and what is open is kept; the drawing rests in the middle of the window, and
+//   none of that moves it;
 // - the history: what ran is listed, and one pressed goes back in the query
 //   without running;
 // - a query that is wrong says so and leaves the last result where it was;
@@ -215,14 +216,18 @@ try {
     const query = (await box("#query"))!;
     check(query.x < 40 && query.y < 80, "the query is at the upper left", query);
     check(query.width === 648, "and as wide as a line of SQL, by the window", query.width);
-    const beside = await drawn();
-    check(beside.left > query.x + query.width, "the drawing is beside it", beside);
+    const rest = await drawn();
+    const middle = (rest.left + rest.right) / 2;
+    check(Math.abs(middle - 720) < 40, "the drawing rests in the middle of the window", rest);
+    const still = async (after: string) => {
+      await page.waitForTimeout(700);
+      const now = await drawn();
+      check(Object.entries(rest).every(([k, v]) => Math.abs(now[k as keyof typeof now] - v) < 0.5), `the drawing stays where it is: ${after}`, now);
+    };
     await page.locator("#query-size").click();
-    await page.waitForTimeout(900);
+    await still("the query collapsed");
     const small = (await box("#query"))!;
-    const under = await drawn();
-    check(small.height < 60 && (await page.locator(".cm-editor").isHidden()) && (await page.locator("#query-line").innerText()).startsWith("SELECT"), "minimized, it is one line", small);
-    check(under.left < query.x + query.width && under.top > small.y + small.height, "and the drawing takes the room", under);
+    check(small.height < 60 && small.width <= 400 && (await page.locator(".cm-editor").isHidden()) && (await page.locator("#query-line").innerText()).startsWith("SELECT"), "collapsed, it is one small line", small);
     if (shots) await page.screenshot({ path: join(shots, "layout-minimized.png") });
     const runs = await page.evaluate(() => (window as any).ursaConsole.runs);
     await page.locator("#run").click();
@@ -230,6 +235,20 @@ try {
     check(true, "and still runs");
     await page.locator("#query-line").click();
     check(await page.locator(".cm-editor").isVisible(), "its line opens it");
+    await page.waitForTimeout(300);
+    // The keys: collapsed and open again, with the cursor where it was.
+    const cursor = () => page.evaluate(() => (window as any).ursaConsole.editor.view.state.selection.main.head);
+    await page.evaluate(() => (window as any).ursaConsole.editor.view.dispatch({ selection: { anchor: 5 } }));
+    await page.keyboard.press("Control+e");
+    check(await page.locator(".cm-editor").isHidden(), "Ctrl+E collapses it");
+    await page.keyboard.press("Control+e");
+    await page.waitForTimeout(300);
+    const focused = await page.evaluate(() => !!document.activeElement?.closest(".cm-editor"));
+    check((await page.locator(".cm-editor").isVisible()) && focused && (await cursor()) === 5, "and opens it, with the cursor where it was");
+    await page.keyboard.press("Control+\\");
+    check(await page.locator("#query").isHidden(), "Ctrl+\\ clears the view");
+    await page.keyboard.press("Control+\\");
+    check(await page.locator("#query").isVisible(), "and brings it back");
     // Wider, by its edge.
     const edge = (await box("#width"))!;
     await page.mouse.move(edge.x + 6, edge.y + 20);
@@ -246,16 +265,18 @@ try {
     const [data, history] = [(await box("#data"))!, (await box("#history"))!];
     check(data.y > query.y + query.height && history.y >= data.y + data.height && history.y + history.height < 900, "Data and History open under it, together", [data.y, history.y, history.height]);
     await settled(page);
-    await page.waitForTimeout(900);
+    await still("everything open");
     const hub = await page.evaluate(() => (window as any).ursaConsole.pane.view().nodePlace(33));
     await page.mouse.click(hub.x, hub.y);
     await page.locator("#picked").waitFor();
+    await still("a node picked");
     await page.waitForTimeout(900);
     if (shots) await page.screenshot({ path: join(shots, "layout-everything.png") });
     await page.locator("#clear").click();
     await page.waitForTimeout(900);
     const shows = await page.evaluate(() => ["#query", "#data", "#history", "#picked", "#key", ".core-title", "#demo-button", ".core-views", "#clear"].filter((q) => (document.querySelector(q) as HTMLElement).offsetHeight > 0));
     check(shows.join() === "#clear", "Clear leaves the graph and its own button", shows);
+    await still("cleared");
     if (shots) await page.screenshot({ path: join(shots, "layout-cleared.png") });
     const at = await page.evaluate(() => (window as any).ursaConsole.pane.view().nodePlace(0));
     await page.mouse.click(at.x, at.y);
@@ -286,7 +307,7 @@ try {
     await page.locator("#show-graph").click();
     await page.waitForTimeout(900);
     const again = await drawn();
-    check(Math.abs(again.right - again.left - (was.right - was.left)) < 40 && again.left > query.x + query.width, "the drawing is as it was after the table", [was, again]);
+    check(Math.abs(again.right - again.left - (was.right - was.left)) < 40 && Math.abs(again.left - was.left) < 40, "the drawing is as it was after the table", [was, again]);
   });
 
   // ---------------------------------------------------------------- the history

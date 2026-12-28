@@ -66,7 +66,7 @@ const pane = createPane({
   explore: false,
 });
 
-const layout = createLayout({ pane });
+const layout = createLayout();
 
 $("show-graph").addEventListener("click", () => show("graph", true));
 $("show-table").addEventListener("click", () => show("table", true));
@@ -86,9 +86,7 @@ function show(view, chosen = false) {
   showKey();
   about();
   history();
-  // (Its canvas has its size back a frame after it is shown.)
-  if (view === "graph") requestAnimationFrame(() => requestAnimationFrame(layout.measure));
-  else layout.measure();
+  layout.measure();
 }
 
 // ---------------------------------------------------------------- running
@@ -182,6 +180,7 @@ const quoted = (name) => (/^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name.repl
 
 async function drawGraph() {
   const mine = shown;
+  // (Its canvas has its size back a frame after it is shown.)
   if (mine.graph) return void requestAnimationFrame(() => requestAnimationFrame(() => shown === mine && mine.view === "graph" && markInGraph()));
   mine.graph = "drawing";
   const { reply } = mine;
@@ -368,7 +367,7 @@ function about() {
   $("picked").hidden = !picked;
   if (!picked) {
     $("picked").replaceChildren();
-    return layout.pickedAt(null);
+    return layout.measure();
   }
   const list = el("dl");
   const add = (name, text, type) => {
@@ -385,7 +384,7 @@ function about() {
   const head = el("div", "core-picked-head");
   head.append(el("h2", `core-picked ${picked.kind}`, picked.title), close);
   $("picked").replaceChildren(head, list);
-  layout.pickedAt(picked.from === "graph" && picked.key != null ? pane.view().nodePlace(picked.key) : null);
+  layout.measure();
 }
 
 /** The session's tables and graphs, as the last `catalog` said: [{name, path, of, graph?, error?}]; and whether it has said. */

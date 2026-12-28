@@ -7,6 +7,7 @@
 .core {
   --side: color-mix(in srgb, var(--fg) 5%, var(--bg));
   --head: 56px;
+  --float: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 28px rgb(0 0 0 / 0.14);
   height: 100dvh;
   margin: 0;
   overflow: hidden;
@@ -93,6 +94,9 @@
 
 .core-graph { position: absolute; inset: 0; display: flex; }
 .core-graph .graph-pane { border: 0; }
+/* The graph rests in the middle of the window, clear of the head and the key.
+   Nothing opened over it changes these, so nothing opened moves it. */
+.core-graph .graph-stage { --graph-clear-left: 0px; --graph-clear-top: 56px; --graph-clear-right: 0px; --graph-clear-bottom: 56px; }
 /* The pane's own head and legend: the key says it here, in words. */
 .core-graph .graph-head, .core-graph .graph-legend, .core-graph .graph-found { display: none; }
 .core-graph .graph-said { bottom: 56px; }
@@ -121,7 +125,7 @@
 .core-key .swatch.c7 { background: var(--graph-c7); }
 .core-key-count { flex: none; }
 
-.core-table { position: absolute; inset: var(--graph-clear-top, 56px) var(--table-right, 0) 0 var(--graph-clear-left, 0); display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.core-table { position: absolute; inset: var(--table-top, 56px) var(--table-right, 0) 0 var(--table-left, 0); display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 .core-table > * { flex: 1; min-height: 0; }
 /* What a column is to a graph is the drawing's to show; and no cell is marked before one is picked. */
 .core-table .rt-role { display: none; }
@@ -129,7 +133,7 @@
 
 .core-empty {
   position: absolute;
-  inset: 0 0 0 var(--graph-clear-left, 0);
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -149,6 +153,7 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--side);
+  box-shadow: var(--float);
   scrollbar-color: var(--scrollbar) transparent;
 }
 .core-left {
@@ -158,15 +163,15 @@
   left: 16px;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 12px;
-  width: min(var(--width, 640px), calc(100vw - 32px));
   max-height: calc(100dvh - var(--head) - 16px - var(--foot, 48px));
   pointer-events: none;
 }
 .core-left > * { pointer-events: auto; }
 
 /* The query: as tall as it is, up to half the window; or one line. */
-.core-query { position: relative; flex: none; display: flex; flex-direction: column; }
+.core-query { position: relative; flex: none; display: flex; flex-direction: column; width: min(var(--width, 640px), calc(100vw - 32px)); }
 .core-editor { min-height: 0; }
 .core-editor .editor-host { border: 0; }
 .core-editor .editor-host:has(.cm-focused) { box-shadow: none; }
@@ -210,7 +215,7 @@
 .core-size { position: absolute; top: 10px; right: 10px; }
 .core-size svg { width: 20px; height: 20px; }
 .core-line { display: none; }
-.core-query[data-small="true"] { flex-direction: row; align-items: center; height: 52px; }
+.core-query[data-small="true"] { flex-direction: row; align-items: center; width: 400px; height: 52px; }
 .core-query[data-small="true"] :is(.core-editor, .core-width, kbd) { display: none !important; }
 .core-query[data-small="true"] .core-line {
   display: block;
@@ -235,7 +240,7 @@
 .core-width:hover::after { background: var(--faint); }
 
 /* The data, and what ran: pressed, one is queried, or goes back in the query. */
-.core-list { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; min-height: 104px; padding: 16px 8px 8px; overflow-y: auto; }
+.core-list { box-sizing: border-box; width: 320px; flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; min-height: 104px; padding: 16px 8px 8px; overflow-y: auto; }
 .core-list > * { flex: none; }
 .core-list h2 { margin: 0; padding: 0 12px 6px; color: var(--muted); font-size: 14px; font-weight: 400; line-height: 20px; }
 .core-list button + h2 { padding-top: 14px; }
@@ -246,6 +251,11 @@
 .core-list span { overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .core-list span.wrong { color: var(--error, var(--fg)); }
 #data span { font-family: var(--ursa-font-mono); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .core-list, .core-selected { animation: core-open 0.14s ease-out; }
+  @keyframes core-open { from { opacity: 0; transform: translateY(-4px); } }
+}
 
 /* What is selected. */
 .core-selected {
@@ -285,7 +295,9 @@
   .core-opens button { height: 44px; }
   .core-views { order: 3; }
   .core-views button { height: 36px; }
+  .core-graph .graph-stage { --graph-clear-top: 184px; }
   .core-left { left: 12px; width: calc(100vw - 24px); }
+  .core-query, .core-query[data-small="true"], .core-list { width: 100%; }
   .core-width { display: none; }
   .core-key { padding: 0 16px 12px; }
   .core-key-count { display: none; }
