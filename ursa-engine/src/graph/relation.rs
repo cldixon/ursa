@@ -2348,7 +2348,7 @@ impl GraphFunctions {
             },
             _ => return Err(graph_table_usage()),
         };
-        let pattern = super::pattern::parse(&body)?;
+        let pattern = paths_of_single_edges(super::pattern::parse(&body)?, context)?;
         let graph = self.graph(&pattern.graph)?;
         let _inside = InPattern::set(true);
         let analysis = self.analyze(&pattern, &graph, context)?;
@@ -3503,6 +3503,178 @@ fn path_functions<V: VisitMut>(
             ast::Ident::with_quote('"', *column),
         ]);
         ControlFlow::Continue(())
+    });
+    match flow {
+        ControlFlow::Break(e) => Err(e),
+        ControlFlow::Continue(()) => Ok(()),
+    }
+}
+
+/// `pattern` with each path variable over several single edges, `p =
+/// (a)-[e]->(b)-[f]->(c)`, read from the path's nodes and edges (URSA-34):
+/// `vertices(p)` is the nodes' keys, `edges(p)` the edges' rows in their
+/// tables and `path_length(p)` the number of edges. The path is then a path
+/// without a variable, planned as any other; its unnamed nodes and edges get
+/// names to be read by ([`super::pattern::PATH_ELEMENT`]).
+///
+/// A path with a quantified edge, a selector or a mode is left as it is: it
+/// is a search, of one edge between two nodes for now.
+fn paths_of_single_edges(
+    mut pattern: super::pattern::Pattern,
+    context: &dyn RelationPlannerContext,
+) -> Result<super::pattern::Pattern> {
+    use super::pattern::{Element, Mode, Selector, PATH_ELEMENT};
+    // Per path variable, its nodes and its edges, first to last.
+    let mut paths: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+    let mut unnamed = 0;
+    let taken: BTreeSet<String> = pattern
+        .paths
+        .iter()
+        .flat_map(|p| &p.elements)
+        .filter_map(|element| match element {
+            Element::Node(spec) | Element::Edge(spec, ..) => spec.var.clone(),
+        })
+        .collect();
+    for path in &mut pattern.paths {
+        let edges = path
+            .elements
+            .iter()
+            .filter(|e| matches!(e, Element::Edge(..)));
+        let single = edges
+            .clone()
+            .all(|e| matches!(e, Element::Edge(_, _, None)));
+        let joined = path.selector == Selector::All && path.mode == Mode::Walk;
+        if path.var.is_none() || !joined || !single || edges.count() < 2 {
+            continue;
+        }
+        let var = path.var.take().expect("checked");
+        if taken.contains(&var) || paths.contains_key(&var) {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: '{var}' names a path and another variable; give the path its own name"
+            )));
+        }
+        let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+        for element in &mut path.elements {
+            let (spec, names) = match element {
+                Element::Node(spec) => (spec, &mut nodes),
+                Element::Edge(spec, ..) => (spec, &mut edges),
+            };
+            let name = spec.var.get_or_insert_with(|| {
+                unnamed += 1;
+                format!("{PATH_ELEMENT}{unnamed}")
+            });
+            names.push(name.clone());
+        }
+        paths.insert(var, (nodes, edges));
+    }
+    if paths.is_empty() {
+        return Ok(pattern);
+    }
+    if pattern
+        .paths
+        .iter()
+        .any(|p| p.var.as_ref().is_some_and(|v| paths.contains_key(v)))
+    {
+        return Err(plan(
+            "in GRAPH_TABLE: two paths have one name; give each path its own name".to_string(),
+        ));
+    }
+
+    let mut items = parse_select_items(&pattern.columns)?;
+    for item in &mut items {
+        // An unnamed path function is named as written: `path_length(p)`.
+        if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
+            if path_function(expr, context).is_some_and(|(_, p)| paths.contains_key(&p)) {
+                *item = ast::SelectItem::ExprWithAlias {
+                    expr: expr.clone(),
+                    alias: ast::Ident::with_quote('"', expr.to_string()),
+                };
+            }
+        }
+        single_edge_path_functions(item, &paths, context)?;
+    }
+    let items: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+    pattern.columns = items.join(", ");
+    let mut conditions: Vec<&mut String> = pattern.condition.iter_mut().collect();
+    for path in &mut pattern.paths {
+        for element in &mut path.elements {
+            let (Element::Node(spec) | Element::Edge(spec, ..)) = element;
+            conditions.extend(spec.condition.iter_mut());
+        }
+    }
+    for condition in conditions {
+        let mut expr = parse_sql_expr(condition)?;
+        single_edge_path_functions(&mut expr, &paths, context)?;
+        *condition = expr.to_string();
+    }
+    Ok(pattern)
+}
+
+/// The path function `expr` is, and the variable it is called with:
+/// `("vertices", "p")` for `vertices(p)`.
+fn path_function(
+    expr: &ast::Expr,
+    context: &dyn RelationPlannerContext,
+) -> Option<(&'static str, String)> {
+    let ast::Expr::Function(f) = expr else {
+        return None;
+    };
+    let [name] = f.name.0.as_slice() else {
+        return None;
+    };
+    let name = name.as_ident()?.value.to_lowercase();
+    let (function, _) = super::path_search::FUNCTIONS
+        .iter()
+        .find(|(f, _)| *f == name)?;
+    let FunctionArguments::List(list) = &f.args else {
+        return None;
+    };
+    match list.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(i)))] => {
+            Some((function, context.normalize_ident(i.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Rewrite each path function of a path in `paths` (its nodes and its edges)
+/// in `node`: see [`paths_of_single_edges`].
+fn single_edge_path_functions<V: VisitMut>(
+    node: &mut V,
+    paths: &BTreeMap<String, (Vec<String>, Vec<String>)>,
+    context: &dyn RelationPlannerContext,
+) -> Result<()> {
+    let ids = |vars: &[String]| {
+        let ids: Vec<String> = vars
+            .iter()
+            .map(|v| format!("element_id(\"{}\")", v.replace('"', "\"\"")))
+            .collect();
+        format!("make_array({})", ids.join(", "))
+    };
+    let flow = visit_expressions_mut(node, |expr: &mut ast::Expr| {
+        let Some((function, path)) = path_function(expr, context) else {
+            return ControlFlow::Continue(());
+        };
+        let Some((nodes, edges)) = paths.get(&path) else {
+            return ControlFlow::Continue(());
+        };
+        let sql = match function {
+            "path_length" => format!("CAST({} AS BIGINT)", edges.len()),
+            "vertices" => ids(nodes),
+            "edges" => ids(edges),
+            _ => {
+                return ControlFlow::Break(plan(format!(
+                    "in GRAPH_TABLE: element_id({path}) of a path of several edges is not supported yet; use vertices({path}) and edges({path})"
+                )))
+            }
+        };
+        match parse_sql_expr(&sql) {
+            Ok(new) => {
+                *expr = new;
+                ControlFlow::Continue(())
+            }
+            Err(e) => ControlFlow::Break(e),
+        }
     });
     match flow {
         ControlFlow::Break(e) => Err(e),

@@ -333,6 +333,7 @@ fn not_a_variable(var: &str, lowered: &Lowered) -> datafusion::error::DataFusion
         .iter()
         .filter(|v| !matches!(v.kind, VariableKind::Path { .. }))
         .map(|v| v.var.as_str())
+        .filter(|v| !v.starts_with("__ursa_"))
         .collect();
     plan(format!(
         "in GRAPH_TABLE: '{var}' is not a node or edge variable of the pattern; its variables are {}",

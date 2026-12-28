@@ -340,7 +340,8 @@ ORDER BY b.club;
 - Put conditions on the first node of a quantified edge: the search starts from the nodes they keep.
 - A condition in a quantified or searched edge must hold for every edge of the path (from 0.17): `-[e WHERE e.amount > 100]->{2,6}`, `ANY SHORTEST (a)-[r WHERE r.carrier = 'UA']->+(b)`. It reads only the edge's own columns, one edge at a time: no `PREV(e)`, no node's column, no subquery (filter the edges in a view and define a graph over it), no aggregate. NULL does not hold.
 - A subquery in the pattern, `a.id IN (SELECT id FROM params)`, may read any table or view of the session (from 0.17; before, only those the statement also names outside the `GRAPH_TABLE`). For a file, create a view over it first.
-- Not yet: a path variable, selector or mode on a path of several edges; conditions that compare neighbouring edges of a path; aggregates in `COLUMNS` (aggregate outside the `GRAPH_TABLE`); `ONE ROW PER VERTEX`/`STEP`; label expressions with `&` or `!`; a pattern that reads a table outside it (join on its columns instead). Cypher's `{name: 'x'}` and `*1..3` are not SQL/PGQ: write `WHERE a.name = 'x'` and `-[e]->{1,3}`.
+- A path variable also goes on several single edges, from 0.19: `MATCH p = (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`. `edges(p)` lists each edge's row in its own table; `element_id(p)` is refused there.
+- Not yet: a selector or mode on a path of several edges, or a path variable on one with a quantified edge; conditions that compare neighbouring edges of a path; aggregates in `COLUMNS` (aggregate outside the `GRAPH_TABLE`); `ONE ROW PER VERTEX`/`STEP`; label expressions with `&` or `!`; a pattern that reads a table outside it (join on its columns instead). Cypher's `{name: 'x'}` and `*1..3` are not SQL/PGQ: write `WHERE a.name = 'x'` and `-[e]->{1,3}`.
 
 ## Coming from SQL/PGQ or DuckPGQ
 

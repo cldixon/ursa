@@ -49,7 +49,11 @@
 //! condition in such an edge, `-[e WHERE e.amount > 100]->{1,3}`, is read of
 //! each edge by itself, and every edge of the path must satisfy it. A path
 //! with a variable, a selector or a mode is one edge between two nodes for
-//! now, and its edge has one edge table. Label expressions with `&`, `!` or
+//! now, and its edge has one edge table; but a path variable alone over
+//! several single edges, `p = (a)-[e]->(b)-[f]->(c)`, is no search at all:
+//! the planner reads `vertices(p)`, `edges(p)` and `path_length(p)` from the
+//! nodes and edges before the pattern is lowered, and the path is joined
+//! like any other. Label expressions with `&`, `!` or
 //! parentheses, and parenthesized path patterns, are refused with a message.
 //!
 //! ## Through the index
@@ -83,6 +87,12 @@ use super::{EdgeTable, Label, Properties, PropertyGraph, VertexTable};
 
 /// The table function Ursa's parser rewrites `GRAPH_TABLE ( … )` into.
 pub const FUNCTION: &str = "graph_table";
+
+/// What the planner names an unnamed node or edge of a path whose variable
+/// is read from its nodes and edges (a path variable over several single
+/// edges): `vertices(p)` reads its key, `edges(p)` its row. It is unnamed in
+/// every message.
+pub const PATH_ELEMENT: &str = "__ursa_path_";
 
 /// Undirected edges allowed in one pattern: each doubles the query's branches.
 const MAX_UNDIRECTED: usize = 3;
@@ -2083,7 +2093,7 @@ fn lower_one(
         }
         if whole && edges.len() > 1 {
             return pattern_err(
-                "a path with a path variable, ANY/ALL SHORTEST or a path mode must be one edge between two nodes for now, as p = ANY SHORTEST (a)-[e]->*(b)",
+                "a path of several edges takes a path variable when each is one edge, as p = (a)-[e]->(b)-[f]->(c); a path with a quantified edge and a path variable, ANY/ALL SHORTEST or a path mode must be one edge between two nodes for now, as p = ANY SHORTEST (a)-[e]->*(b)",
             );
         }
         if whole && edges.is_empty() {
@@ -2527,7 +2537,9 @@ fn lower_one(
         .any(|(i, s)| s.direction == Direction::Any && !is_searched(i));
     // What the result says about its columns (`provenance`): the named
     // variables, and the pattern's edges.
-    let named = |var: &str| (!var.starts_with("__ursa_")).then(|| var.to_string());
+    let named = |var: &str| {
+        (!var.starts_with("__ursa_") || var.starts_with(PATH_ELEMENT)).then(|| var.to_string())
+    };
     let mut variables: Vec<Variable> = order
         .iter()
         .filter(|var| named(var).is_some())
