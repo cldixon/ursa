@@ -1642,7 +1642,7 @@ async fn saved_positions_are_the_live_layouts_end_state() {
     }
     let (mut x, mut y) = layout.into_positions();
     let ended = |x: &[f32], y: &[f32]| {
-        let bits = |(i, id): (usize, &_)| (format!("{id}"), x[i].to_bits(), y[i].to_bits());
+        let bits = |(i, id): (usize, &_)| (ToString::to_string(id), x[i].to_bits(), y[i].to_bits());
         let mut ended: Vec<(String, u32, u32)> = ids(&live).iter().enumerate().map(bits).collect();
         ended.sort();
         ended
