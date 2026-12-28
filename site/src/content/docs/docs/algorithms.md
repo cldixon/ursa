@@ -1812,7 +1812,7 @@ LIMIT 5;
 └───────┴────────┴────────────┘
 ```
 
-For one node this reads each embedding once. For every node's nearest it compares all pairs, which is slow from some tens of thousands of nodes: load the file into a vector index for that. Outside a `.ursa` file, `CREATE TABLE embeddings AS SELECT * FROM fastrp(...)` keeps the embeddings in memory instead.
+For one node this reads each embedding once. For every node's nearest it compares all pairs, which is slow from some tens of thousands of nodes: load the file into a vector index for that. `CREATE TABLE embeddings AS SELECT * FROM fastrp(...)` keeps the embeddings instead: in memory, or in a `.ursa` file's own directory.
 
 The `embedding` column is a fixed-length list of 32-bit floats (Arrow's `FixedSizeList`), which Parquet keeps as a list. `embedding[1]` is its first number, `array_length(embedding)` its length, `unnest(embedding)` a row per number, and `cosine_distance`, `array_distance` and `inner_product` compare two.
 

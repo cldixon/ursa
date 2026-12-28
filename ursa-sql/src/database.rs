@@ -10,10 +10,15 @@
 //!   with `IF NOT EXISTS` it keeps its statement.
 //! - `DROP VIEW`, `DROP TABLE` and `DROP PROPERTY GRAPH` remove the object's
 //!   statement.
-//! - Tables with data (`CREATE TABLE`, `INSERT` and other DML) are refused:
-//!   version 1 of the file does not store rows. So is any other DDL
-//!   (`CREATE SCHEMA`, `CREATE FUNCTION`, `ALTER …`), which the file could not
-//!   replay.
+//! - `CREATE [OR REPLACE] TABLE t AS <query>` stores the query's rows
+//!   (URSA-36): they are written once, as a Parquet file under the database's
+//!   own directory (`club.ursa.d/tables/`), and the catalog keeps an external
+//!   table over that file, so the catalog file itself still holds statements
+//!   only and replays as before. Replacing or dropping the table removes its
+//!   file. See [`store_table`].
+//! - A table's rows do not change once stored: `CREATE TABLE` without `AS`,
+//!   `INSERT` and other DML are refused. So is any other DDL (`CREATE
+//!   SCHEMA`, `CREATE FUNCTION`, `ALTER …`), which the file could not replay.
 //! - `SET` and `RESET` last for the session, as in DuckDB and Postgres, in
 //!   any database, writable or not: nothing is written to the catalog (#353).
 //!   To keep a setting, put the `SET` in `~/.ursarc` or an `-init` file.
@@ -80,6 +85,8 @@ enum Effect {
     None,
     /// Defines an object (added to, or replacing, its catalog entry).
     Define { key: Key, if_not_exists: bool },
+    /// Stores a query's rows as a table (`CREATE TABLE … AS`).
+    Store { key: Key, if_not_exists: bool },
     /// Drops objects (removing their catalog entries).
     Drop { keys: Vec<Key> },
     /// Defines or drops a session-only object (`TEMPORARY`): not stored.
@@ -738,26 +745,200 @@ pub(crate) async fn execute(
             let stored = stored_text(ctx, database, &statement, text)?;
             let frame = run_keeping_unavailable(ctx, &key, statement).await?;
             let mut statements = database.statements();
+            // The rows the object had, if it was a stored table.
+            let mut replaced = None;
             match position(ctx, &statements, &key) {
                 Some(_) if if_not_exists => {}
-                Some(i) => statements[i] = stored,
-                None => statements.push(stored),
+                Some(i) => {
+                    replaced = stored_rows(ctx, database, &statements[i]);
+                    statements[i] = stored.clone();
+                }
+                None => statements.push(stored.clone()),
             }
             database.save(statements)?;
+            if replaced.is_some() && replaced != stored_rows(ctx, database, &stored) {
+                remove_rows(replaced);
+            }
             retry_dependants(ctx, database).await;
             Ok(frame)
+        }
+        Effect::Store { key, if_not_exists } => {
+            store_table(ctx, database, statement, &key, if_not_exists).await
         }
         Effect::Drop { keys } => {
             let frame = run(ctx, statement).await?;
-            let statements = database
+            let (dropped, statements): (Vec<String>, Vec<String>) = database
                 .statements()
                 .into_iter()
-                .filter(|s| !stored_key(ctx, s).is_some_and(|k| keys.contains(&k)))
-                .collect();
+                .partition(|s| stored_key(ctx, s).is_some_and(|k| keys.contains(&k)));
             database.save(statements)?;
+            for statement in &dropped {
+                remove_rows(stored_rows(ctx, database, statement));
+            }
             retry_dependants(ctx, database).await;
             Ok(frame)
         }
+    }
+}
+
+/// The directory of a database's stored tables' rows, in its sidecar
+/// directory: `club.ursa.d/tables`.
+fn rows_dir(database: &Database) -> std::path::PathBuf {
+    database.sidecar_dir().join("tables")
+}
+
+/// `CREATE [OR REPLACE] TABLE t AS <query>` in a database (URSA-36): run the
+/// query, write its rows to a new Parquet file in [`rows_dir`], and define
+/// `t` as an external table over that file, which is what the catalog keeps.
+///
+/// The rows are written once. Replacing the table writes a new file and then
+/// removes the old one, so a graph index over the old rows is never taken
+/// for one over the new: an index is keyed by the files it read.
+async fn store_table(
+    ctx: &SessionContext,
+    database: &Database,
+    statement: UrsaStatement,
+    key: &Key,
+    if_not_exists: bool,
+) -> Result<DataFrame> {
+    let UrsaStatement::DataFusion(inner) = statement else {
+        unreachable!("a CREATE TABLE")
+    };
+    let DFStatement::Statement(inner) = *inner else {
+        unreachable!("a CREATE TABLE")
+    };
+    let SQLStatement::CreateTable(table) = *inner else {
+        unreachable!("a CREATE TABLE")
+    };
+    let name = table.name.to_string();
+    let Some(query) = table.query else {
+        unreachable!("a CREATE TABLE … AS")
+    };
+    if !table.columns.is_empty() {
+        return Err(DataFusionError::Plan(format!(
+            "CREATE TABLE {name} (…) AS in a database file takes its columns from the query; \
+             name and cast them there, as CREATE TABLE {name} AS SELECT CAST(a AS BIGINT) AS a …"
+        )));
+    }
+    let exists = position(ctx, &database.statements(), key).is_some()
+        || ctx.table_exist(object_name_to_table_reference(
+            table.name.clone(),
+            normalizes(ctx),
+        )?)?;
+    if exists && if_not_exists {
+        return ctx.read_empty()?.limit(0, Some(0));
+    }
+    if exists && !table.or_replace {
+        return Err(DataFusionError::Plan(format!(
+            "table or view '{name}' already exists; CREATE OR REPLACE TABLE {name} AS … replaces it"
+        )));
+    }
+
+    let query = UrsaStatement::DataFusion(Box::new(DFStatement::Statement(Box::new(
+        SQLStatement::Query(query),
+    ))));
+    let rows = run(ctx, query).await?;
+    let schema = rows.schema().as_arrow().clone();
+    let reference = object_name_to_table_reference(table.name.clone(), normalizes(ctx))?;
+    // A graph over the table must still fit the new columns.
+    if exists {
+        graph::check_replace(&ctx.state(), "table", &reference, Some(&schema)).await?;
+    }
+    let old =
+        position(ctx, &database.statements(), key).map(|i| database.statements().swap_remove(i));
+    let dir = rows_dir(database);
+    let failed = |what: &str, e: &dyn std::fmt::Display| {
+        DataFusionError::Execution(format!(
+            "cannot store table {name} in {}: {what} {}: {e}",
+            database.name(),
+            dir.display()
+        ))
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| failed("cannot create", &e))?;
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(40)
+        .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let file = dir.join(format!("{stem}-{stamp:x}.parquet"));
+    let location = file.to_string_lossy().into_owned();
+    let written = async {
+        rows.write_parquet(
+            &location,
+            datafusion::dataframe::DataFrameWriteOptions::new().with_single_file_output(true),
+            None,
+        )
+        .await?;
+        // A query of no rows writes no file: the table still has its columns.
+        if !file.exists() {
+            let out = std::fs::File::create(&file)?;
+            datafusion::parquet::arrow::ArrowWriter::try_new(out, Arc::new(schema), None)?
+                .close()?;
+        }
+        // The table replaced leaves the session first: its columns were
+        // checked above, and those of an external table are not known to
+        // the check of `CREATE OR REPLACE` until its file is read.
+        if exists {
+            ctx.deregister_table(reference.clone())?;
+        }
+        let define = format!(
+            "CREATE EXTERNAL TABLE {name} STORED AS PARQUET LOCATION '{}'",
+            location.replace('\'', "''")
+        );
+        let [statement] = <[UrsaStatement; 1]>::try_from(parse_sql_for(ctx, &define)?)
+            .map_err(|_| DataFusionError::Internal(format!("not one statement: {define}")))?;
+        Box::pin(execute(ctx, database, statement, Some(&define))).await
+    }
+    .await;
+    if written.is_err() {
+        let _ = std::fs::remove_file(&file);
+        // The table as it was, if it had left the session.
+        if let Some(old) = old {
+            if !ctx.table_exist(reference).unwrap_or(true) {
+                let _ = replay_one(ctx, database, &old, false).await;
+            }
+        }
+    }
+    written
+}
+
+/// The file of rows the stored statement `sql` reads, if it defines a table
+/// whose rows the database stores (see [`store_table`]).
+fn stored_rows(ctx: &SessionContext, database: &Database, sql: &str) -> Option<std::path::PathBuf> {
+    let statements = parse_sql_for(ctx, sql).ok()?;
+    let [UrsaStatement::DataFusion(statement)] = statements.as_slice() else {
+        return None;
+    };
+    let DFStatement::CreateExternalTable(table) = statement.as_ref() else {
+        return None;
+    };
+    let [location] = table.locations.as_slice() else {
+        return None;
+    };
+    let location = database
+        .replayed_location(location)
+        .unwrap_or_else(|| location.clone());
+    let file = std::path::PathBuf::from(location);
+    let dir = rows_dir(database);
+    let inside = file.parent() == Some(dir.as_path())
+        || match (
+            file.parent().map(std::fs::canonicalize),
+            std::fs::canonicalize(&dir),
+        ) {
+            (Some(Ok(parent)), Ok(dir)) => parent == dir,
+            _ => false,
+        };
+    inside.then_some(file)
+}
+
+/// Remove a stored table's rows. Best effort: a file left behind takes
+/// space, and nothing reads it.
+fn remove_rows(file: Option<std::path::PathBuf>) {
+    if let Some(file) = file {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -875,14 +1056,13 @@ fn sql_effect(ctx: &SessionContext, s: &SQLStatement, whole: &DFStatement) -> Re
             if_not_exists: v.if_not_exists,
         },
         SQLStatement::CreateTable(t) if t.temporary => Effect::Session,
-        SQLStatement::CreateTable(t) => Effect::Refused(tables_with_data(
-            if t.query.is_some() {
-                "CREATE TABLE … AS"
-            } else {
-                "CREATE TABLE"
-            },
-            Some(&t.name),
-        )),
+        SQLStatement::CreateTable(t) if t.query.is_some() => Effect::Store {
+            key: table_key(ctx, &t.name)?,
+            if_not_exists: t.if_not_exists,
+        },
+        SQLStatement::CreateTable(t) => {
+            Effect::Refused(tables_with_data("CREATE TABLE", Some(&t.name)))
+        }
         SQLStatement::Insert(_) => Effect::Refused(tables_with_data("INSERT", None)),
         SQLStatement::Update(_)
         | SQLStatement::Delete(_)
@@ -920,19 +1100,18 @@ fn sql_effect(ctx: &SessionContext, s: &SQLStatement, whole: &DFStatement) -> Re
 fn tables_with_data(kind: &str, name: Option<&ObjectName>) -> String {
     let name = name.map_or_else(|| "name".to_string(), ToString::to_string);
     format!(
-        "{kind} is not supported in a database file: version 1 of the .ursa file stores views, \
-         external tables and graphs, not tables with data. Define a view instead (CREATE VIEW \
-         {name} AS SELECT …), or write the rows to a file with COPY (SELECT …) TO \
-         '{name}.parquet' and define a view over it (CREATE VIEW {name} AS SELECT * FROM \
-         '{name}.parquet')"
+        "{kind} is not supported in a database file: a table's rows are stored once, by the \
+         query that makes it (CREATE TABLE {name} AS SELECT …), and do not change. To change \
+         them, replace the table (CREATE OR REPLACE TABLE {name} AS SELECT …); for rows that \
+         follow their source, define a view (CREATE VIEW {name} AS SELECT …)"
     )
 }
 
 /// The refusal for other DDL, which the catalog file could not replay.
 fn not_stored(statement: &DFStatement) -> String {
     format!(
-        "{} is not supported in a database file: version 1 of the .ursa file stores views, \
-         external tables and graphs only; run it in a session without a database",
+        "{} is not supported in a database file: the .ursa file stores views, tables, external \
+         tables and graphs only; run it in a session without a database",
         leading_words_df(statement)
     )
 }

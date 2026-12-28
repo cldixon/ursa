@@ -261,7 +261,7 @@ Ursa's SQL works like DuckDB's in the ways you use most: you name a file in `FRO
 - **The catalog.** The default catalog and schema are `datafusion` and `public`, not `memory` and `main`.
 - **Division.** `/` of two whole numbers is a whole number: `7 / 2` is 3. DuckDB's `7 // 2` gives the same, and is the clearer way to ask for it; for 3.5, write `7.0 / 2`.
 - **CSV and JSON.** CSV files are read with a header line and a comma, unless `header` or `delim` says otherwise. A `.json` file is read as one object per line; for one JSON array, use `read_json(path, format => 'array')`.
-- **Tables.** A database file stores views and graphs, not rows, so `CREATE TABLE … AS` is refused in a database session. In memory, it works.
+- **Tables.** In a database file, `CREATE TABLE t AS SELECT …` stores the query's rows once, in the database's own directory, and `CREATE OR REPLACE TABLE` and `DROP TABLE` replace and remove them. The rows do not change after that: `CREATE TABLE` without `AS`, `INSERT`, `UPDATE` and `DELETE` are refused there. In memory, they all work.
 
 ## Coming from SQL/PGQ or DuckPGQ
 
