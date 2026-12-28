@@ -30,6 +30,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
+- **The Console's graph stays where it is when a panel opens.** It rests in the
+  middle of the window, and the SQL editor, the data, the history and the
+  selection float over it. The editor collapses to one small line and opens
+  again with Ctrl+E (⌘E), its cursor where it was; Ctrl+\ (⌘\) clears
+  everything over the graph, and brings it back. The captions that explained
+  the drawing and the empty page are gone; the colours keep their names.
+
 - **`describe(g)` counts the components** (URSA-37): `n_components` was NULL
   unless the call said `full => true`, which read as a fault. `full` is now
   `true` unless you say otherwise; `full => false` leaves the count out, and

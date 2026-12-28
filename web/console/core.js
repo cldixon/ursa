@@ -66,7 +66,7 @@ const pane = createPane({
   explore: false,
 });
 
-const layout = createLayout({ pane });
+const layout = createLayout();
 
 $("show-graph").addEventListener("click", () => show("graph", true));
 $("show-table").addEventListener("click", () => show("table", true));
@@ -86,9 +86,7 @@ function show(view, chosen = false) {
   showKey();
   about();
   history();
-  // (Its canvas has its size back a frame after it is shown.)
-  if (view === "graph") requestAnimationFrame(() => requestAnimationFrame(layout.measure));
-  else layout.measure();
+  layout.measure();
 }
 
 // ---------------------------------------------------------------- running
@@ -182,6 +180,7 @@ const quoted = (name) => (/^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name.repl
 
 async function drawGraph() {
   const mine = shown;
+  // (Its canvas has its size back a frame after it is shown.)
   if (mine.graph) return void requestAnimationFrame(() => requestAnimationFrame(() => shown === mine && mine.view === "graph" && markInGraph()));
   mine.graph = "drawing";
   const { reply } = mine;
@@ -210,25 +209,20 @@ async function drawGraph() {
   markInGraph();
 }
 
-/** What the drawing's colours and sizes mean, in words, and how much of it there is. */
+/** The names of the drawing's colours, and how much of it there is: labels only, nothing that explains how to read it. */
 function showKey() {
   const legend = shown?.view === "graph" && shown.graph === "drawn" ? pane.view()?.legendOf() : null;
   $("key").hidden = !legend;
   if (!legend) return;
-  const means = el("div", "core-key-means");
   const colors = el("ul", "", "", { "aria-label": `Colour: ${legend.color}` });
   for (const { swatch, label } of legend.colors) {
     const li = el("li");
     li.append(el("span", `swatch ${swatch}`, "", { "aria-hidden": "true" }), el("span", "", label));
     colors.append(li);
   }
-  // Groups an algorithm numbered: the numbers say nothing, that they are groups does.
+  // (Groups an algorithm numbered have no names.)
   const numbered = legend.colors.length && legend.colors.every((c) => c.swatch === "other" || /^\d+$/.test(c.label));
-  if (numbered) means.append(el("span", "core-key-size", `Each colour is one ${legend.color}`));
-  else if (legend.colors.length) means.append(colors);
-  if (legend.size) means.append(el("span", "core-key-size", `Bigger means higher ${legend.size}`));
-  if (legend.weight) means.append(el("span", "core-key-size", `Thicker means higher ${legend.weight}`));
-  $("key").replaceChildren(means, el("span", "core-key-count", `${count(legend.nodes, "node")} · ${count(legend.edges, "edge")}`));
+  $("key").replaceChildren(...(legend.colors.length && !numbered ? [colors] : []), el("span", "core-key-count", `${count(legend.nodes, "node")} · ${count(legend.edges, "edge")}`));
 }
 
 // ---------------------------------------------------------------- the result as a table
@@ -368,7 +362,7 @@ function about() {
   $("picked").hidden = !picked;
   if (!picked) {
     $("picked").replaceChildren();
-    return layout.pickedAt(null);
+    return layout.measure();
   }
   const list = el("dl");
   const add = (name, text, type) => {
@@ -385,7 +379,7 @@ function about() {
   const head = el("div", "core-picked-head");
   head.append(el("h2", `core-picked ${picked.kind}`, picked.title), close);
   $("picked").replaceChildren(head, list);
-  layout.pickedAt(picked.from === "graph" && picked.key != null ? pane.view().nodePlace(picked.key) : null);
+  layout.measure();
 }
 
 /** The session's tables and graphs, as the last `catalog` said: [{name, path, of, graph?, error?}]; and whether it has said. */
@@ -439,7 +433,7 @@ onHistory(history);
 /** The query's first line, for when it is minimized. */
 function line() {
   const lines = window.ursaConsole.editor.text.trim().split("\n");
-  $("query-line").textContent = lines[0] ? lines[0] + (lines.length > 1 ? " …" : "") : "Write a query";
+  $("query-line").textContent = lines[0] ? lines[0] + (lines.length > 1 ? " …" : "") : "Query";
 }
 $("editor-body").addEventListener("ursa:change", () => {
   line();
@@ -534,7 +528,7 @@ export function start({ own = false, load = null, open = null } = {}) {
       line();
       history();
       if (!opened && open) await open({ here, look });
-      empty("No result yet", here.length ? "Write a query, or open Data and pick a graph or table." : "Write a query to see its result.");
+      empty("No result yet");
       opened = true;
       if (!running) $("run").disabled = false;
       document.documentElement.dataset.console = "ready";

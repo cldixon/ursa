@@ -2,25 +2,31 @@
 // window, and everything else lies over it and can be put away.
 //
 //   left    a column: the query, then the panels opened under it (Data,
-//           History). The query minimizes to one line, and its right edge
-//           drags the column wider.
+//           History). The query collapses to one small line and opens again
+//           where it was, with its cursor; its right edge drags it wider.
 //   right   what is selected, while something is.
 //   clear   one button puts all of it away but itself, and brings it back as
 //           it was. What is picked meanwhile still shows.
 //
-// What is open and how wide is kept in the browser. How much of the window
-// is covered goes to the drawing and the table as `--graph-clear-*`
-// (graph.js's hostInset), so that both use what is clear.
+// Keys, anywhere on the page: Mod-E collapses or opens the query, Mod-\\
+// clears the view or brings it back.
+//
+// The graph does not know any of this: it rests in the middle of the window
+// (core.css's --graph-clear-*, which never change) and moves only when it is
+// moved. A table is for reading, so it alone keeps clear of what is open
+// (--table-*). What is open and how wide is kept in the browser.
 const $ = (id) => document.getElementById(id);
 const KEY = "ursa-console-core";
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const MOD = MAC ? "⌘" : "Ctrl ";
 const NARROWEST = 360;
 /** The column's width until it is dragged: enough for a line of SQL, and most of the window left to the result. */
 const usual = () => Math.round(Math.min(720, Math.max(480, innerWidth * 0.45)));
-/** Beside a panel, the least room worth fitting a result in; with less, it goes under. */
+/** Beside a panel, the least room worth fitting a table in; with less, it goes under. */
 const ROOM = 360;
 const GAP = 16;
 
-export function createLayout({ pane }) {
+export function createLayout() {
   const body = document.body;
   const result = $("result");
   const phone = matchMedia("(max-width: 760px)");
@@ -35,13 +41,11 @@ export function createLayout({ pane }) {
     } catch {}
   };
   const width = () => open.dragged || usual();
-  /** Whether the drawing makes room for the selection's panel, which it does only where that covers what was picked. */
-  let aside = false;
 
   function apply() {
     $("query").dataset.small = String(!open.query);
     $("query-size").setAttribute("aria-expanded", String(open.query));
-    $("query-size").title = open.query ? "Minimize the query" : "Open the query";
+    $("query-size").title = `${open.query ? "Collapse" : "Open"} the query (${MOD}E)`;
     for (const name of ["data", "history"]) {
       $(name).hidden = !open[name];
       $(`open-${name}`).setAttribute("aria-expanded", String(open[name]));
@@ -50,33 +54,66 @@ export function createLayout({ pane }) {
     measure();
   }
   function size() {
-    $("left").style.setProperty("--width", `${width()}px`);
+    $("query").style.setProperty("--width", `${width()}px`);
     $("width").setAttribute("aria-valuenow", String(width()));
   }
   function set(name, on) {
+    if (open[name] === on) return;
+    const before = name === "query" ? $("query").getBoundingClientRect() : null;
     open[name] = on;
     if (on && name !== "query" && phone.matches) open[name === "data" ? "history" : "data"] = false;
     keep();
     apply();
+    if (before?.height) morph(before);
   }
-  $("query-size").addEventListener("click", () => set("query", !open.query));
-  $("query-line").addEventListener("click", () => {
-    set("query", true);
-    window.ursaConsole.editor?.focus();
-  });
+  /** The query goes from the size it had to the one it has. */
+  function morph(from) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const node = $("query");
+    for (const a of node.getAnimations()) a.cancel();
+    const to = node.getBoundingClientRect();
+    const size = ({ width, height }) => ({ width: `${width}px`, height: `${height}px`, overflow: "hidden" });
+    node.animate([size(from), size(to)], { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+    for (const part of node.children) part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+  }
+  /** Collapse the query, or open it with the keyboard in it. */
+  function toggleQuery() {
+    if (body.hasAttribute("data-clear")) {
+      toggleClear();
+      set("query", true);
+    } else set("query", !open.query);
+    if (open.query) window.ursaConsole.editor?.focus();
+    else $("query-line").focus({ preventScroll: true });
+  }
+  $("query-size").addEventListener("click", toggleQuery);
+  $("query-line").addEventListener("click", toggleQuery);
   for (const name of ["data", "history"]) $(`open-${name}`).addEventListener("click", () => set(name, !open[name]));
 
   // ---------------------------------------------------------------- clear
 
-  $("clear").addEventListener("click", () => {
+  function toggleClear() {
     const cleared = !body.hasAttribute("data-clear");
     body.toggleAttribute("data-clear", cleared);
     body.removeAttribute("data-peek");
     const words = cleared ? "Bring everything back" : "Clear the view";
-    $("clear").title = words;
+    $("clear").title = `${words} (${MOD}\\)`;
     $("clear").setAttribute("aria-label", words);
     measure();
-  });
+  }
+  $("clear").addEventListener("click", toggleClear);
+  $("clear").title += ` (${MOD}\\)`;
+  addEventListener(
+    "keydown",
+    (e) => {
+      if (!(MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
+      const act = { e: toggleQuery, "\\": toggleClear }[e.key.toLowerCase()];
+      if (!act) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) act();
+    },
+    true,
+  );
 
   // ---------------------------------------------------------------- the column's width
 
@@ -87,7 +124,7 @@ export function createLayout({ pane }) {
   };
   $("width").addEventListener("pointerdown", (e) => {
     e.preventDefault();
-    const from = e.clientX - $("left").offsetWidth;
+    const from = e.clientX - $("query").offsetWidth;
     $("width").setPointerCapture(e.pointerId);
     const move = (e) => widen(e.clientX - from);
     $("width").addEventListener("pointermove", move);
@@ -101,33 +138,25 @@ export function createLayout({ pane }) {
     keep();
   });
 
-  // ---------------------------------------------------------------- what is clear
+  // ---------------------------------------------------------------- where a table goes
 
-  let told = "";
+  /** Beside what is open at the left where there is room, else under it; and beside the selection. */
   function measure() {
     const shows = (node) => node.offsetHeight > 0;
-    const column = $("left").getBoundingClientRect();
-    const over = [...$("left").children].filter(shows);
-    const lowest = Math.max(0, ...over.map((n) => n.getBoundingClientRect().bottom));
+    const over = [...$("left").children].filter(shows).map((n) => n.getBoundingClientRect());
+    const right = Math.max(0, ...over.map((b) => b.right));
+    const lowest = Math.max(0, ...over.map((b) => b.bottom));
     const head = document.querySelector(".core-title").offsetHeight ? document.querySelector(".core-head").offsetHeight : 0;
-    const now = { left: 0, top: head || GAP, right: 0, bottom: shows($("key")) ? $("key").offsetHeight + 8 : GAP };
-    // One line of query leaves the window's width; more of the column is worth going beside.
+    const now = { left: 0, top: head || GAP, right: 0 };
+    // The query's one line leaves a table the window's width.
     const line = over.length === 1 && !open.query;
-    if (over.length && !line && !phone.matches && innerWidth - column.right >= ROOM) now.left = Math.round(column.right + GAP);
+    if (over.length && !line && !phone.matches && innerWidth - right >= ROOM) now.left = Math.round(right + GAP);
     else if (over.length) now.top = Math.round(Math.min(lowest + 12, innerHeight * 0.6));
-    const panel = shows($("picked")) && !phone.matches && innerWidth - now.left - $("picked").offsetWidth - 2 * GAP >= ROOM ? $("picked").offsetWidth + 2 * GAP : 0;
-    if (aside) now.right = panel;
-    const words = JSON.stringify([now, panel]);
-    if (words !== told) tell(now, panel);
-    told = words;
-    // (A drawing behind the table has no size to be fitted to: it hears when it is shown.)
-    if (shows($("graph"))) pane.clearChanged();
-  }
-  function tell(now, panel) {
-    for (const [side, px] of Object.entries(now)) result.style.setProperty(`--graph-clear-${side}`, `${px}px`);
-    result.style.setProperty("--table-right", `${panel}px`);
+    const panel = $("picked").offsetWidth + 2 * GAP;
+    if (shows($("picked")) && !phone.matches && innerWidth - now.left - panel >= ROOM) now.right = panel;
+    for (const [side, px] of Object.entries(now)) result.style.setProperty(`--table-${side}`, `${px}px`);
     // (The key's height bounds the column.)
-    body.style.setProperty("--foot", `${now.bottom}px`);
+    body.style.setProperty("--foot", `${shows($("key")) ? $("key").offsetHeight + 8 : GAP}px`);
   }
   const sizes = new ResizeObserver(measure);
   for (const node of [document.querySelector(".core-head"), $("key"), $("picked"), $("left"), ...$("left").children]) sizes.observe(node);
@@ -141,12 +170,5 @@ export function createLayout({ pane }) {
     phone: () => phone.matches,
     /** Something was picked: its panel shows, though the view is cleared. */
     peek: () => body.toggleAttribute("data-peek", body.hasAttribute("data-clear")),
-    /** The selection's panel has changed; `at` is where what was picked is drawn ({x, y}), or null. */
-    pickedAt(at) {
-      const box = $("picked").getBoundingClientRect();
-      if (!box.width) aside = false;
-      else if (at && at.x > box.left - 24 && at.y < box.bottom + 24) aside = true;
-      measure();
-    },
   };
 }
