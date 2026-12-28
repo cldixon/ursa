@@ -1210,8 +1210,8 @@ at 1M edges) and posting positions every 100 ms.
 ## Run it
 
 ```sh
-cargo build -p ursa-viz --features web --target wasm32-unknown-unknown --profile wasm-release
-wasm-bindgen --target web --out-dir ursa-viz/pkg target/wasm32-unknown-unknown/wasm-release/ursa_viz.wasm
+cargo build -p ursa-viz --features web --target wasm32-unknown-unknown --profile wasm-viz
+wasm-bindgen --target web --out-dir ursa-viz/pkg target/wasm32-unknown-unknown/wasm-viz/ursa_viz.wasm
 bunx serve ursa-viz      # then open /demo/?graph=rmat&scale=17&edges=1000000
 ```
 

@@ -19,7 +19,7 @@ const label = (c: any) => `${c.graph} ${c.size}`;
 const m = r.machine;
 const out: string[] = [];
 out.push(`Run ${r.date.slice(0, 10)} on ${m.cpu}, ${m.cores} cores, ${(m.memoryBytes / 2 ** 30).toFixed(0)} GiB, ${m.platform};`);
-out.push(`Chromium ${m.chromium}, ${m.headless ? "headless" : "headed"}; backends ${Object.entries(m.backends).map(([k, v]) => `${k} → ${v}`).join(", ")}.`);
+out.push(`Chromium ${m.chromium}, ${m.headless ? "headless" : "headed"}; backends ${Object.entries(m.backends).map(([k, v]) => `${k} → ${v}`).join(", ")}${m.gpu ? `; WebGPU adapter: ${m.gpu}` : ""}.`);
 out.push("");
 
 const backends = [...new Set(r.browser.map((c: any) => c.requested))];

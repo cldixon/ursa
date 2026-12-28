@@ -113,6 +113,8 @@ async function launch(backend: string): Promise<Browser> {
   return chromium.launch({ headless: !HEADED, args, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 }
 
+let gpu: string | null = null;
+
 async function runCase(browser: Browser, backend: string, graph: string, size: string, mode: string) {
   const multilevel = mode === "multilevel";
   const query = GRAPH_QUERY[graph][size] + (multilevel ? "" : `&multilevel=0&iterations=${FLAT_ITERATIONS[size]}`);
@@ -130,6 +132,11 @@ async function runCase(browser: Browser, backend: string, graph: string, size: s
     .then(() => true, () => false);
   await page.waitForTimeout(500); // the last positions drawn
   const s: any = await page.evaluate(() => (window as any).stats);
+  // Which GPU, as far as the browser says: a software adapter's times are not a GPU's.
+  gpu ??= await page.evaluate(async () => {
+    const info = (await (navigator as any).gpu?.requestAdapter())?.info;
+    return info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ") || "not named" : null;
+  });
   const result: any = {
     backend: s.backend,
     graph,
@@ -501,6 +508,7 @@ const report = {
     cores: cpus().length,
     memoryBytes: totalmem(),
     chromium: chromiumVersion,
+    gpu,
     headless: !HEADED,
     backends: backendsRan,
   },

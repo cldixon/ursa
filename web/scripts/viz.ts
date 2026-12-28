@@ -1,5 +1,5 @@
 // Build the graph view for the web: ursa-viz for wasm32 (the `web` feature,
-// the wasm-release profile) and its JS glue (wasm-bindgen --target web), into
+// the wasm-viz profile) and its JS glue (wasm-bindgen --target web), into
 // .viz/<hash>/, named by a hash of both so a deploy never pairs one build's
 // glue with another's .wasm. .viz/viz.json names the build the page loads.
 // The page loads it only on the first `.graph` (public/graph.js).
@@ -14,10 +14,10 @@ import { cargoTargetDir, REPO, run, VIZ_DIR } from "./common";
 export function buildViz(): { module: string; bytes: number; gzipBytes: number } {
   run(
     "cargo",
-    ["build", "-p", "ursa-viz", "--features", "web", "--target", "wasm32-unknown-unknown", "--profile", "wasm-release", "--locked"],
+    ["build", "-p", "ursa-viz", "--features", "web", "--target", "wasm32-unknown-unknown", "--profile", "wasm-viz", "--locked"],
     { cwd: REPO },
   );
-  const built = join(cargoTargetDir(), "wasm32-unknown-unknown", "wasm-release", "ursa_viz.wasm");
+  const built = join(cargoTargetDir(), "wasm32-unknown-unknown", "wasm-viz", "ursa_viz.wasm");
 
   const staging = join(VIZ_DIR, "staging");
   rmSync(VIZ_DIR, { recursive: true, force: true });

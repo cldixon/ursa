@@ -42,3 +42,4 @@ ursa-viz/node_modules
 benchmarks/bluesky_cloud/ursa_runner.py
 # Use-case runs write here; committed reports go in usecases/<slug>/reports/.
 usecases/*/out/
+ursa-viz/bench/results-laptop.json

@@ -43,8 +43,18 @@ WebGPU is a software adapter too. For real frame times, run it headed, on
 the laptop's own Chrome, with the machine on power and nothing else busy:
 
 ```sh
-cargo build -p ursa-viz --features web --target wasm32-unknown-unknown --profile wasm-release
-wasm-bindgen --target web --out-dir ursa-viz/pkg $CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-release/ursa_viz.wasm   # or target/
+ursa-viz/bench/laptop.sh            # R-MAT and grid, 100K and 1M edges, on WebGPU
+ursa-viz/bench/laptop.sh --quick    # R-MAT at 100K edges alone
+```
+
+It builds the wasm, finds Chrome, runs the bench headed and prints the
+tables; the results are in `bench/results-laptop.json`. The first line names
+the WebGPU adapter: if it says SwiftShader, the browser is not using the GPU.
+By hand, or with WebGL2 too:
+
+```sh
+cargo build -p ursa-viz --features web --target wasm32-unknown-unknown --profile wasm-viz
+wasm-bindgen --target web --out-dir ursa-viz/pkg $CARGO_TARGET_DIR/wasm32-unknown-unknown/wasm-viz/ursa_viz.wasm   # or target/
 cd ursa-viz
 bun add --no-save playwright@1.63.0
 # macOS
@@ -134,6 +144,29 @@ load the wasm (`wasm-release`).
   cargo run -p ursa-core --release --example fa2_multilevel -- bench 1k,10k,100k,1m rmat,grid
   cargo run -p ursa-core --release --no-default-features --example fa2_multilevel -- bench
   ```
+
+## Built for speed
+
+The graph view's wasm is built for the least code (`opt-level = "z"`), but
+for `ursa-core`, whose layout is all it computes, which is built at
+`opt-level = 3` (the `wasm-viz` profile in `Cargo.toml`). Measured
+2026-12-27 in headless Chromium 159, on 4 cores, no GPU: `Layout.step(4)`
+until done, coarse to fine, in a Web Worker with nothing drawn; two runs
+each, one after the other on a quiet machine.
+
+| build | gzipped `.wasm` | R-MAT 100K edges | R-MAT 1M edges |
+|---|---|---|---|
+| all at `"z"` (until now) | 971 KB | 5.45, 5.29 s | 7.48, 7.48 s |
+| **`ursa-core` at 3 (now)** | 996 KB | 4.48, 4.38 s | 5.94, 6.03 s |
+| all at 3 | 1,289 KB | 4.54, 4.40 s | 5.97, 5.90 s |
+
+- **1.2 times faster at both sizes, for 25 KB**, and the positions are the
+  same bits in all three builds. The rest of the module at 3 costs 293 KB
+  more and gains the layout nothing.
+- **Measure this in a browser.** Under Node 22 the `"z"` build takes 12.3 s
+  at 1M edges and the new one 5.9: its older V8 pays more for the calls that
+  `"z"` leaves in. Firefox and Safari have not been measured.
+- The tables below were run before this.
 
 ## The spatial grid (#500)
 

@@ -1005,7 +1005,7 @@ static assets and an R2 bucket.
   empties `dist/` and copies `public/` into it, then adds the rest below, and
   the use cases (`scripts/usecases.ts`; see Examples, above).
   `build.ts` also builds the graph view (`scripts/viz.ts`: `ursa-viz` with
-  its `web` feature and the `wasm-release` profile, then wasm-bindgen) into
+  its `web` feature and the `wasm-viz` profile, then wasm-bindgen) into
   `dist/viz/<hash>/`, a static asset of about 4 MB (1 MB gzipped) named by
   a hash of its glue and `.wasm`; `dist/viz/viz.json` names the build.
   The build also copies the design system's `tokens.css` and `fonts.css`,
