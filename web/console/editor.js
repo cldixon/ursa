@@ -655,10 +655,6 @@ function emptyState() {
   const mod = isMac() ? "⌘" : "Ctrl+";
   const box = document.createElement("div");
   box.className = "editor-empty";
-  if (CORE) {
-    box.textContent = "Write SQL here";
-    return box;
-  }
   box.innerHTML = `
     <p class="editor-empty-what">Pick a file in Sources or a table in the Catalog, or type SQL here.</p>
     <p><kbd>${mod}Enter</kbd> runs the statement at the cursor; <kbd>Shift+${mod}Enter</kbd> runs them all. SQL/PGQ and dot-commands (<code>.tables</code>, <code>.graph</code>) run too.</p>`;
@@ -705,7 +701,7 @@ const state = EditorState.create({
     runningTracker,
     errors,
     errorSync,
-    placeholder(emptyState()),
+    ...(CORE ? [] : [placeholder(emptyState())]),
     Prec.highest(
       keymap.of([
         { key: "Mod-Enter", run: runCurrent, preventDefault: true },

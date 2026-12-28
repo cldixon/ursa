@@ -209,25 +209,20 @@ async function drawGraph() {
   markInGraph();
 }
 
-/** What the drawing's colours and sizes mean, in words, and how much of it there is. */
+/** The names of the drawing's colours, and how much of it there is: labels only, nothing that explains how to read it. */
 function showKey() {
   const legend = shown?.view === "graph" && shown.graph === "drawn" ? pane.view()?.legendOf() : null;
   $("key").hidden = !legend;
   if (!legend) return;
-  const means = el("div", "core-key-means");
   const colors = el("ul", "", "", { "aria-label": `Colour: ${legend.color}` });
   for (const { swatch, label } of legend.colors) {
     const li = el("li");
     li.append(el("span", `swatch ${swatch}`, "", { "aria-hidden": "true" }), el("span", "", label));
     colors.append(li);
   }
-  // Groups an algorithm numbered: the numbers say nothing, that they are groups does.
+  // (Groups an algorithm numbered have no names.)
   const numbered = legend.colors.length && legend.colors.every((c) => c.swatch === "other" || /^\d+$/.test(c.label));
-  if (numbered) means.append(el("span", "core-key-size", `Each colour is one ${legend.color}`));
-  else if (legend.colors.length) means.append(colors);
-  if (legend.size) means.append(el("span", "core-key-size", `Bigger means higher ${legend.size}`));
-  if (legend.weight) means.append(el("span", "core-key-size", `Thicker means higher ${legend.weight}`));
-  $("key").replaceChildren(means, el("span", "core-key-count", `${count(legend.nodes, "node")} · ${count(legend.edges, "edge")}`));
+  $("key").replaceChildren(...(legend.colors.length && !numbered ? [colors] : []), el("span", "core-key-count", `${count(legend.nodes, "node")} · ${count(legend.edges, "edge")}`));
 }
 
 // ---------------------------------------------------------------- the result as a table
@@ -438,7 +433,7 @@ onHistory(history);
 /** The query's first line, for when it is minimized. */
 function line() {
   const lines = window.ursaConsole.editor.text.trim().split("\n");
-  $("query-line").textContent = lines[0] ? lines[0] + (lines.length > 1 ? " …" : "") : "Write a query";
+  $("query-line").textContent = lines[0] ? lines[0] + (lines.length > 1 ? " …" : "") : "Query";
 }
 $("editor-body").addEventListener("ursa:change", () => {
   line();
@@ -533,7 +528,7 @@ export function start({ own = false, load = null, open = null } = {}) {
       line();
       history();
       if (!opened && open) await open({ here, look });
-      empty("No result yet", here.length ? "Write a query, or open Data and pick a graph or table." : "Write a query to see its result.");
+      empty("No result yet");
       opened = true;
       if (!running) $("run").disabled = false;
       document.documentElement.dataset.console = "ready";

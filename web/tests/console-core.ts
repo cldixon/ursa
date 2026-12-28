@@ -136,6 +136,7 @@ try {
       check(first.view === "graph" && first.graph === "drawn", `${d.id}: opens drawn`, `${first.legend?.nodes} nodes, ${first.legend?.edges} edges`);
       const key = (await page.locator("#key").textContent()) ?? "";
       check(key.includes(`${first.legend.nodes.toLocaleString("en-US")} node`), `${d.id}: says what is drawn`, key);
+      check(!/\bmeans\b|\beach colou?r\b/i.test(key), `${d.id}: and does not explain how to read it`, key);
       check(await page.locator("#data").isHidden(), `${d.id}: the data is not in the way`);
       await page.locator("#open-data").click();
       const names = await page.locator("#data b").allTextContents();
@@ -411,7 +412,7 @@ try {
     await visit("yours", "", async (page) => {
       check((await page.locator("#demo-button span").textContent()) === "Your data", "with no example, the page is your data");
       check((await page.locator("#data b").allTextContents()).join() === "members", "and lists what the database has");
-      check((await page.locator("#empty").innerText()).includes("No result yet"), "with nothing run");
+      check((await page.locator("#empty").innerText()).trim() === "No result yet", "with nothing run");
       if (shots) await page.screenshot({ path: join(shots, "yours-empty.png") });
       await ask(page, "SELECT * FROM 'karate_edges.csv'");
       await settled(page);
