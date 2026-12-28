@@ -37,24 +37,15 @@ CREATE PROPERTY GRAPH karate
 
 The file stores the statements, not the data. Opening the database runs them again, so a view over a file always reads the file's current contents. `DROP` removes an object's statement. `CREATE OR REPLACE` replaces it.
 
-The catalog does not store rows. So statements that create tables with data, or change them, are refused in a database session:
+`CREATE TABLE … AS` stores a query's rows, once (from 0.19). They are written as a Parquet file in the database's own directory, `club.ursa.d/tables/`, and the catalog keeps a table over that file:
 
 ```sql
 CREATE TABLE scores AS SELECT * FROM pagerank(karate);
 ```
 
-```text
-Error: CREATE TABLE … AS is not supported in a database file: version 1 of the .ursa file stores views, external tables and graphs, not tables with data. Define a view instead (CREATE VIEW scores AS SELECT …), or write the rows to a file with COPY (SELECT …) TO 'scores.parquet' and define a view over it (CREATE VIEW scores AS SELECT * FROM 'scores.parquet')
-```
+The rows do not change after that. `CREATE OR REPLACE TABLE scores AS …` writes new rows and removes the old, and `DROP TABLE scores` removes them. For rows that follow their source, define a view.
 
-Write the rows to a file and define a view over it instead:
-
-```sql
-COPY (SELECT * FROM pagerank(karate)) TO 'scores.parquet';
-CREATE VIEW scores AS SELECT * FROM 'scores.parquet';
-```
-
-The same goes for `INSERT`, `UPDATE`, `DELETE`, `CREATE SCHEMA`, `CREATE FUNCTION` and `ALTER`. `TEMPORARY` views and tables run, but are not kept.
+`CREATE TABLE` without `AS`, `INSERT`, `UPDATE`, `DELETE`, `CREATE SCHEMA`, `CREATE FUNCTION` and `ALTER` are refused in a database session. `TEMPORARY` views and tables run, but are not kept.
 
 Because a view stores the statement, a view over a CSV file parses the whole file again each time a query reads it. For a large vertex table, whose attributes many queries read, convert the file to Parquet once and define the view over the Parquet file. Parquet is much faster to read, and a query reads only the columns it uses:
 
