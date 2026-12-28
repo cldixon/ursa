@@ -312,13 +312,26 @@ fn tables_with_data_are_refused() {
     let dir = karate_dir();
     let e = err(ursa_in(
         dir.path(),
-        &["club.ursa", "-c", "CREATE TABLE t AS SELECT 1 AS x"],
+        &[
+            "club.ursa",
+            "-c",
+            "CREATE TABLE t AS SELECT 1 AS x; INSERT INTO t VALUES (2)",
+        ],
     ));
     assert!(
-        e.starts_with("Error: CREATE TABLE … AS is not supported in a database file"),
+        e.starts_with("Error: INSERT is not supported in a database file"),
         "{e}"
     );
-    assert!(e.contains("COPY (SELECT …) TO 't.parquet'"), "{e}");
+    assert!(
+        e.contains("CREATE OR REPLACE TABLE name AS SELECT …"),
+        "{e}"
+    );
+    // The table itself was stored.
+    let out = ok(ursa_in(
+        dir.path(),
+        &["club.ursa", "--format", "csv", "-c", "SELECT x FROM t"],
+    ));
+    assert_eq!(out, "x\n1\n");
     // In memory they work.
     let out = ok(ursa_in(
         dir.path(),
