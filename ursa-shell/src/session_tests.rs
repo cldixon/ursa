@@ -388,7 +388,7 @@ async fn copy_writes_a_session_file_that_reads_back_by_name() {
     .await;
     let out = out["out"].as_str().unwrap();
     assert!(
-        out.contains("column_1") && out.contains("│        3 │"),
+        out.contains("column0") && out.contains("│       3 │"),
         "{out}"
     );
     let out = run(

@@ -33,27 +33,61 @@
 
 use std::cmp::Reverse;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
-use super::biconnected::{lowpoint, Lowpoint};
+use super::biconnected::Lowpoint;
 use super::triangle::{lower_bound, undirected_view, Forward};
+use super::two_edge::TwoEdge;
 use super::undirected::mutual_weights;
 use crate::blocks::{for_each_task, Blocks};
 use crate::parallel::*;
 use crate::prefetch::prefetch;
 use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 
-/// How many nodes one task takes. Few, as the hubs, which
-/// cost the most, can be next to each other.
+/// How many nodes one task takes, and the degree from which a node is one of
+/// its own.
 const BLOCK: usize = 8;
+const ALONE: usize = if cfg!(test) { 16 } else { 256 };
 
 /// `f(u, scratch)` for each of the nodes `0..n`, in parallel, in order.
+///
+/// What a node costs here grows faster than its degree, up to the square of it,
+/// so the nodes of high degree are taken first, the highest before the others.
+/// Many of them can be next to each other, where the nodes are numbered by
+/// degree all of them: in blocks, one task would have the most of the work,
+/// and one that begins late would outlast the rest.
 fn each_with<S: Default + Send, T: Send>(
     n: usize,
+    degree: impl Fn(usize) -> usize + Sync,
     f: impl Fn(usize, &mut S) -> T + Sync,
 ) -> Vec<T> {
-    each_of(n, BLOCK, f)
+    let mut hubs: Vec<usize> = (0..n).filter(|&u| degree(u) >= ALONE).collect();
+    hubs.sort_by_key(|&u| Reverse(degree(u)));
+    // The tasks in the order they are to be begun, whichever thread is free.
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, Vec<T>)> =
+        each_of(hubs.len() + n.div_ceil(BLOCK), 1, |_, scratch: &mut S| {
+            let task = next.fetch_add(1, Relaxed);
+            if let Some(&u) = hubs.get(task) {
+                return (task, vec![f(u, scratch)]);
+            }
+            let first = (task - hubs.len()) * BLOCK;
+            let nodes = (first..(first + BLOCK).min(n)).filter(|&u| degree(u) < ALONE);
+            (task, nodes.map(|u| f(u, scratch)).collect())
+        });
+    done.sort_unstable_by_key(|d| d.0);
+    let others = done.split_off(hubs.len());
+    let of_hubs = done.into_iter().flat_map(|d| d.1);
+    let mut of_hubs: Vec<(usize, T)> = hubs.into_iter().zip(of_hubs).collect();
+    of_hubs.sort_unstable_by_key(|h| h.0);
+    let mut of_hubs = of_hubs.into_iter().peekable();
+    let mut others = others.into_iter().flat_map(|d| d.1);
+    let one = |u| match of_hubs.next_if(|h| h.0 == u) {
+        Some((_, x)) => x,
+        None => others.next().expect("one per node"),
+    };
+    (0..n).map(one).collect()
 }
 
 /// `f(i, scratch)` for each of `0..n`, in parallel, in order, `block` to a
@@ -64,7 +98,16 @@ fn each_of<S: Default + Send, T: Send>(
     block: usize,
     f: impl Fn(usize, &mut S) -> T + Sync,
 ) -> Vec<T> {
-    let pool = Mutex::new(Vec::<S>::new());
+    each_from(&Mutex::default(), n, block, f)
+}
+
+/// [`each_of`] with the scratches of `pool`, which it leaves there.
+fn each_from<S: Default + Send, T: Send>(
+    pool: &Mutex<Vec<S>>,
+    n: usize,
+    block: usize,
+    f: impl Fn(usize, &mut S) -> T + Sync,
+) -> Vec<T> {
     let blocks: Vec<Vec<T>> = (0..n.div_ceil(block))
         .into_par_iter()
         .map(|b| {
@@ -187,7 +230,8 @@ fn each_tie<N: Send, A>(
         }
     }
     let n = adj.offsets.len() - 1;
-    each_with(n, |u, scratch: &mut Scratch<N>| {
+    let degree = |u: usize| adj.degree(u as u32);
+    each_with(n, degree, |u, scratch: &mut Scratch<N>| {
         let (from, mine) = (adj.offsets[u] as usize, adj.neighbors(u as u32));
         if mine.len() < 2 {
             return;
@@ -266,7 +310,8 @@ pub fn effective_size(
 fn effective_size_by_ties((adj, m): (UndirectedCsr, Vec<f64>)) -> EffectiveSize {
     let strongest = per_node(&adj, &m, |m| m.iter().copied().fold(0.0, f64::max));
     let above = Above::of(&adj, &m);
-    let size = each_with(adj.offsets.len() - 1, |u, rows: &mut Rows| {
+    let degree = |u: usize| adj.degree(u as u32);
+    let size = each_with(adj.offsets.len() - 1, degree, |u, rows: &mut Rows| {
         let mine = &m[adj.offsets[u] as usize..adj.offsets[u + 1] as usize];
         if mine.is_empty() {
             return None;
@@ -569,7 +614,8 @@ fn effective_size_of(n: usize, ties: &Forward) -> EffectiveSize {
         above: Vec<Above>,
         shared: Vec<u32>,
     }
-    each_with(ranked, |u, scratch: &mut Scratch| {
+    let above = |u: usize| ties.list(u as u32).len();
+    each_with(ranked, above, |u, scratch: &mut Scratch| {
         let list = ties.list(u as u32);
         if list.len() < 2 {
             return;
@@ -660,27 +706,52 @@ fn effective_size_of(n: usize, ties: &Forward) -> EffectiveSize {
 /// neighbour, 512 of them run as one ([`batch_counts`]). Those of a hub
 /// of `d` neighbours with `e` ties between them cost up to `d e / 512` steps a
 /// level, less what the order of the searches saves, which on a graph with
-/// large hubs is still more than finding the ties.
+/// large hubs is still more than finding the ties. The ego nets of the largest
+/// hubs are taken one at a time, each by all threads: any one of them can be
+/// most of the work, and several at once most of the memory.
 pub fn local_efficiency(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
     let view = undirected_view(topo, mask);
     let adj = view.get();
     let (ties, rank1) = Forward::ranked(adj);
-    each_with(topo.n_nodes(), |u, ego: &mut Ego| {
-        let k = adj.degree(u as u32) as u64;
+    let n = topo.n_nodes();
+    let degree = |u: usize| adj.degree(u as u32);
+    let mean = |u: usize, ego: &mut Ego, search: &mut Search, pool: Option<&_>| {
+        let k = degree(u) as u64;
         let ordered = k * k.saturating_sub(1);
-        if !ego.gather(&ties, &rank1, adj.neighbors(u as u32)) {
+        if !ego.gather(&ties, &rank1, adj.neighbors(u as u32), pool.is_some()) {
             return 0.0;
         }
         if ego.targets.len() as u64 == ordered {
             return 1.0;
         }
-        let counts = distance_counts(ego);
+        let counts = distance_counts(ego, search, pool);
         let sum: f64 = (1u32..)
             .zip(&counts)
             .map(|(d, &pairs)| pairs as f64 / f64::from(d))
             .sum();
         sum / ordered as f64
-    })
+    };
+    // The hubs one after another, the work of each shared out: their ego nets
+    // are the large ones, and there is one at a time.
+    let is_hub = |u: usize| degree(u) >= SHARED_OUT;
+    let of_hubs: Vec<(usize, f64)> = {
+        let (mut ego, mut search) = (Ego::default(), Search::default());
+        let pool = Mutex::default();
+        (0..n)
+            .filter(|&u| is_hub(u))
+            .map(|u| (u, mean(u, &mut ego, &mut search, Some(&pool))))
+            .collect()
+    };
+    let mut means = each_with(n, degree, |u, (ego, search): &mut (Ego, Search)| {
+        if is_hub(u) {
+            return 0.0;
+        }
+        mean(u, ego, search, None)
+    });
+    for (u, mean) in of_hubs {
+        means[u] = mean;
+    }
+    means
 }
 
 /// The ties between a node's neighbours: a small graph of those that have one,
@@ -717,7 +788,9 @@ struct Ego {
 impl Ego {
     /// The graph of the ties between the nodes `near`. False where there is
     /// none.
-    fn gather(&mut self, ties: &Forward, rank1: &[u32], near: &[u32]) -> bool {
+    ///
+    /// The result is the same `shared` out among the threads or not.
+    fn gather(&mut self, ties: &Forward, rank1: &[u32], near: &[u32], shared: bool) -> bool {
         self.ranks.clear();
         let ranks = near.iter().map(|&v| rank1[v as usize]);
         self.ranks.extend(ranks.filter(|r| *r != 0).map(|r| r - 1));
@@ -725,17 +798,83 @@ impl Ego {
         if self.ranks.len() < 2 {
             return false;
         }
-        self.find(ties);
+        match shared {
+            true => self.find_shared(ties),
+            false => self.find(ties),
+        }
         if self.found.is_empty() {
             return false;
         }
         self.split();
-        self.fill();
+        match shared {
+            true => self.fill_shared(),
+            false => self.fill(),
+        }
         true
     }
 
     /// Finds each tie once, in the oriented list of its lower end.
     fn find(&mut self, ties: &Forward) {
+        self.begin(ties);
+        let mut found = std::mem::take(&mut self.found);
+        for i in 0..self.ranks.len() {
+            self.place[self.ranks[i] as usize] = i as u32;
+            let first = found.len();
+            self.find_of(ties, i, &mut found);
+            for &j in &found[first..] {
+                self.degree[j as usize] += 1;
+            }
+            self.degree[i] = (found.len() - first) as u32;
+            self.starts.push(found.len());
+        }
+        self.found = found;
+        self.near.clear(self.ranks.iter().copied());
+    }
+
+    /// [`Ego::find`], a block of nodes to a task.
+    fn find_shared(&mut self, ties: &Forward) {
+        self.begin(ties);
+        for (i, &r) in self.ranks.iter().enumerate() {
+            self.place[r as usize] = i as u32;
+        }
+        let ego = &*self;
+        let blocks = Blocks::of_costs(ego.ranks.len(), |i| ties.list(ego.ranks[i]).len() as u64);
+        let parts: Vec<(Vec<u32>, Vec<u32>)> = blocks.map(|nodes| {
+            let (mut found, mut counts) = (Vec::new(), Vec::new());
+            for i in nodes {
+                let first = found.len();
+                ego.find_of(ties, i, &mut found);
+                counts.push((found.len() - first) as u32);
+            }
+            (found, counts)
+        });
+        for (found, counts) in parts {
+            for count in counts {
+                self.degree[self.starts.len() - 1] = count;
+                self.starts
+                    .push(self.starts.last().unwrap() + count as usize);
+            }
+            self.found.extend(found);
+        }
+        // How many ties each has at their other ends.
+        let k = self.ranks.len();
+        let blocks = Blocks::with_count(k, current_num_threads(), |i| self.starts[i] as u64);
+        let counts = blocks.map(|nodes| {
+            let mut counts = vec![0; k];
+            for &j in &self.found[self.starts[nodes.start]..self.starts[nodes.end]] {
+                counts[j as usize] += 1;
+            }
+            counts
+        });
+        for counts in counts {
+            for (d, count) in self.degree.iter_mut().zip(counts) {
+                *d += count;
+            }
+        }
+        self.near.clear(self.ranks.iter().copied());
+    }
+
+    fn begin(&mut self, ties: &Forward) {
         let k = self.ranks.len();
         self.near.set(ties.order.len(), self.ranks.iter().copied());
         self.place.resize(ties.order.len(), 0);
@@ -744,45 +883,40 @@ impl Ego {
         self.starts.push(0);
         self.degree.clear();
         self.degree.resize(k, 0);
-        for (i, &r) in self.ranks.iter().enumerate() {
-            self.place[r as usize] = i as u32;
-            let offsets = |r| prefetch(&ties.offsets, r as usize);
-            whole_ahead(&self.ranks, i, offsets, |_, r| fetch_first(ties.list(r)));
-            // The higher ranks are those before it.
-            let (first, above) = (self.found.len(), ties.list(r));
-            if i * 16 < above.len() {
-                let mut at = 0;
-                for (j, q) in self.ranks[..i].iter().enumerate().rev() {
-                    at = lower_bound(above, at, *q);
-                    match above.get(at) {
-                        None => break,
-                        Some(found) if found == q => self.found.push(j as u32),
-                        _ => {}
-                    }
+    }
+
+    /// Appends the ties of `i` to those before it, the higher ranks, whose
+    /// places are known.
+    #[inline(always)]
+    fn find_of(&self, ties: &Forward, i: usize, all: &mut Vec<u32>) {
+        let offsets = |r| prefetch(&ties.offsets, r as usize);
+        whole_ahead(&self.ranks, i, offsets, |_, r| fetch_first(ties.list(r)));
+        let (first, above) = (all.len(), ties.list(self.ranks[i]));
+        if i * 16 < above.len() {
+            let mut at = 0;
+            for (j, q) in self.ranks[..i].iter().enumerate().rev() {
+                at = lower_bound(above, at, *q);
+                match above.get(at) {
+                    None => break,
+                    Some(found) if found == q => all.push(j as u32),
+                    _ => {}
                 }
-            } else {
-                // With no branch on which are shared, as good as random.
-                self.found.resize(first + above.len(), 0);
-                let found = &mut self.found[first..];
-                let mut count = 0;
-                for &q in above {
-                    found[count] = q;
-                    count += usize::from(self.near.has(q));
-                }
-                for q in &mut found[..count] {
-                    *q = self.place[*q as usize];
-                }
-                self.found.truncate(first + count);
             }
-            let found = &mut self.found[first..];
-            found.reverse();
-            for &j in &*found {
-                self.degree[j as usize] += 1;
+        } else {
+            // With no branch on which are shared, as good as random.
+            all.resize(first + above.len(), 0);
+            let found = &mut all[first..];
+            let mut count = 0;
+            for &q in above {
+                found[count] = q;
+                count += usize::from(self.near.has(q));
             }
-            self.degree[i] = found.len() as u32;
-            self.starts.push(self.found.len());
+            for q in &mut found[..count] {
+                *q = self.place[*q as usize];
+            }
+            all.truncate(first + count);
         }
-        self.near.clear(self.ranks.iter().copied());
+        all[first..].reverse();
     }
 
     /// The ties of `i` to those before it.
@@ -852,18 +986,7 @@ impl Ego {
     /// The lists: a node's own ties, then those found at later nodes, in turn,
     /// so each ascending.
     fn fill(&mut self) {
-        let nodes = self.parts.last().map_or(0, |p| p.end);
-        // Each list's end is its start until it is filled.
-        self.offsets.clear();
-        self.offsets.resize(nodes + 1, 0);
-        for (&d, &x) in self.degree.iter().zip(&self.number) {
-            if d > 0 && x as usize + 2 <= nodes {
-                self.offsets[x as usize + 2] = d as usize;
-            }
-        }
-        for x in 0..nodes {
-            self.offsets[x + 1] += self.offsets[x];
-        }
+        self.begin_lists();
         self.targets.clear();
         self.targets.resize(2 * self.found.len(), 0);
         for (i, &x) in self.number.iter().enumerate() {
@@ -883,38 +1006,192 @@ impl Ego {
         }
     }
 
+    /// [`Ego::fill`], a block of nodes to a task: how many ties each block has
+    /// for a list says where in it the block's own go.
+    fn fill_shared(&mut self) {
+        self.begin_lists();
+        let nodes = self.offsets.len() - 1;
+        let k = self.ranks.len();
+        let blocks = Blocks::with_count(k, current_num_threads(), |i| self.starts[i] as u64);
+        let mut ends: Vec<Vec<u32>> = blocks.map(|some| {
+            let mut counts = vec![0; nodes];
+            for &j in &self.found[self.starts[some.start]..self.starts[some.end]] {
+                counts[self.number[j as usize] as usize] += 1;
+            }
+            counts
+        });
+        // Each count becomes the block's place, from the list's start; a
+        // node's own ties are the first.
+        let mut lens = vec![0u32; nodes];
+        for i in (0..k).filter(|&i| self.degree[i] > 0) {
+            lens[self.number[i] as usize] = (self.starts[i + 1] - self.starts[i]) as u32;
+        }
+        for counts in &mut ends {
+            for (count, len) in counts.iter_mut().zip(&mut lens) {
+                (*count, *len) = (*len, *len + *count);
+            }
+        }
+        // `offsets[x + 1]` is the start of `x`'s list, then its end.
+        let start = |x: u32| self.offsets[x as usize + 1];
+        let mut targets = std::mem::take(&mut self.targets);
+        // Every place is written.
+        targets.resize(2 * self.found.len(), 0);
+        let targets: Vec<AtomicU32> = targets.into_iter().map(AtomicU32::new).collect();
+        for_each_task(blocks.ranges().zip(ends).collect(), |(some, mut ends)| {
+            for i in some {
+                let x = self.number[i];
+                let before = self.before(i);
+                if before.is_empty() {
+                    continue;
+                }
+                for (t, &j) in (start(x)..).zip(before) {
+                    let y = self.number[j as usize];
+                    targets[t].store(y, Relaxed);
+                    let end = &mut ends[y as usize];
+                    targets[start(y) + *end as usize].store(x, Relaxed);
+                    *end += 1;
+                }
+            }
+        });
+        self.targets = targets.into_iter().map(AtomicU32::into_inner).collect();
+        for (end, len) in self.offsets[1..].iter_mut().zip(lens) {
+            *end += len as usize;
+        }
+    }
+
+    /// Where each list starts: `offsets[x + 1]` for node `x`, until it is
+    /// filled.
+    fn begin_lists(&mut self) {
+        let nodes = self.parts.last().map_or(0, |p| p.end);
+        self.offsets.clear();
+        self.offsets.resize(nodes + 1, 0);
+        for (&d, &x) in self.degree.iter().zip(&self.number) {
+            if d > 0 && x as usize + 2 <= nodes {
+                self.offsets[x as usize + 2] = d as usize;
+            }
+        }
+        for x in 0..nodes {
+            self.offsets[x + 1] += self.offsets[x];
+        }
+    }
+
     fn list(&self, x: usize) -> &[u32] {
         &self.targets[self.offsets[x]..self.offsets[x + 1]]
     }
 }
 
-/// How many ordered pairs of nodes of `ego` are at distance 1, 2 and so on.
-fn distance_counts(ego: &Ego) -> Vec<u64> {
-    let mut counts = Vec::new();
-    let mut add = |found: Vec<u64>| {
-        counts.resize(found.len().max(counts.len()), 0);
-        for (c, f) in counts.iter_mut().zip(found) {
+/// What the searches in an ego net work in.
+#[derive(Default)]
+struct Search {
+    turn: Turn,
+    /// For a component of few nodes, and of more.
+    few: Reach<[u64; 1]>,
+    many: Reach<Wide>,
+}
+
+/// Adds up how many pairs there are at distance 1, 2 and so on.
+#[derive(Default)]
+struct Counts(Vec<u64>);
+
+impl Counts {
+    fn add(&mut self, found: Vec<u64>) {
+        self.0.resize(found.len().max(self.0.len()), 0);
+        for (c, f) in self.0.iter_mut().zip(found) {
             *c += f;
         }
-    };
-    let mut rows = Default::default();
+    }
+}
+
+/// How many ordered pairs of nodes of `ego` are at distance 1, 2 and so on.
+/// With a `pool` the searches in a component of many are shared out among the
+/// threads, which take what they work in from there.
+fn distance_counts(
+    ego: &Ego,
+    search: &mut Search,
+    pool: Option<&Mutex<Vec<Reach<Wide>>>>,
+) -> Vec<u64> {
+    let mut counts = Counts::default();
+    let Search { turn, few, many } = search;
     for part in &ego.parts {
         let (n, ties) = (part.len(), ego.offsets[part.end] - ego.offsets[part.start]);
         if ties == n * (n - 1) {
-            add(vec![ties as u64]);
-        } else if n <= 64 {
-            add(batch_counts::<[u64; 1]>(ego, part.clone(), 0, &mut rows));
-        } else {
-            // A hub's batches are shared out too.
-            let batches = n.div_ceil(Wide::SOURCES);
-            each_of(batches, 1, |batch, rows: &mut Reach<Wide>| {
-                batch_counts(ego, part.clone(), batch, rows)
-            })
-            .into_iter()
-            .for_each(&mut add);
+            counts.add(vec![ties as u64]);
+            continue;
+        }
+        turn.alike_together(ego, part.clone());
+        if n <= 64 {
+            counts.add(batch_counts(ego, turn, part.clone(), 0, few));
+            continue;
+        }
+        let batches = n.div_ceil(Wide::SOURCES);
+        match pool {
+            Some(pool) if batches >= SHARED_BATCHES => {
+                let turn = &*turn;
+                let found = each_from(pool, batches, 1, |batch, rows: &mut Reach<Wide>| {
+                    batch_counts(ego, turn, part.clone(), batch, rows)
+                });
+                found.into_iter().for_each(|f| counts.add(f));
+            }
+            _ => {
+                for batch in 0..batches {
+                    counts.add(batch_counts(ego, turn, part.clone(), batch, many));
+                }
+            }
         }
     }
-    counts
+    counts.0
+}
+
+/// The degree from which a node's ego net is taken on its own, its work shared
+/// out among the threads.
+const SHARED_OUT: usize = if cfg!(test) { 100 } else { 1 << 13 };
+
+/// How many batches are enough to share out.
+const SHARED_BATCHES: usize = if cfg!(test) { 2 } else { 4 };
+
+/// Whose turn as a source of the searches it is.
+#[derive(Default)]
+struct Turn {
+    /// The nodes of a component, numbered from 0 in it, in turn.
+    order: Vec<u32>,
+    /// The place of each in `order`.
+    place: Vec<u32>,
+    /// What to sort by: the first two neighbours, and the node.
+    keys: Vec<(u64, u32)>,
+}
+
+/// How many nodes have their turn first, by rank: the hubs, whose rows are then
+/// made only when another one asks for them.
+const HUBS_FIRST: usize = 512;
+
+impl Turn {
+    fn as_numbered(&mut self, n: usize) {
+        self.order.clear();
+        self.order.extend(0..n as u32);
+        self.place.clear();
+        self.place.extend(0..n as u32);
+    }
+
+    /// After the hubs, nodes that have their highest neighbours in common
+    /// come one after another: what reaches one source of a batch then reaches
+    /// most of them at once, and those that are hard to reach are few batches.
+    fn alike_together(&mut self, ego: &Ego, part: Range<usize>) {
+        self.as_numbered(part.len());
+        if part.len() <= HUBS_FIRST {
+            return;
+        }
+        self.keys.clear();
+        self.keys.extend((HUBS_FIRST..part.len()).map(|x| {
+            let near = ego.list(part.start + x);
+            let at = |i| u64::from(near.get(i).copied().unwrap_or(u32::MAX));
+            (at(0) << 32 | at(1), x as u32)
+        }));
+        self.keys.sort_unstable();
+        for (i, &(_, x)) in (HUBS_FIRST..).zip(&self.keys) {
+            self.order[i] = x;
+            self.place[x as usize] = i as u32;
+        }
+    }
 }
 
 /// The sources of a batch, a bit each.
@@ -936,6 +1213,9 @@ trait Row: Copy + Send {
     /// How many of `all` are not here.
     #[inline(always)]
     fn missing(&self, all: &Self) -> u32 {
+        if self.is(all) {
+            return 0;
+        }
         let both = self.words().iter().zip(all.words());
         both.map(|(a, b)| (b & !a).count_ones()).sum()
     }
@@ -956,6 +1236,25 @@ fn take<R: Row>(row: &mut R, all: &R, near: &[u32], rows: &[R], base: usize) {
             let theirs = rows[y as usize - base].words();
             for (r, s) in row.words_mut().iter_mut().zip(theirs) {
                 *r |= s;
+            }
+        }
+    }
+}
+
+/// [`take`] from the rows of the batch's own neighbours, which `any` marks: the
+/// others are empty.
+#[inline(never)]
+fn take_marked<R: Row>(row: &mut R, all: &R, near: &[u32], rows: &[R], any: &[u64], base: usize) {
+    for some in near.chunks(LOOK) {
+        if row.is(all) {
+            return;
+        }
+        for &y in some {
+            let y = y as usize - base;
+            if any[y / 64] >> (y % 64) & 1 == 1 {
+                for (r, s) in row.words_mut().iter_mut().zip(rows[y].words()) {
+                    *r |= s;
+                }
             }
         }
     }
@@ -992,6 +1291,15 @@ impl Row for Wide {
     }
 }
 
+/// How many rows are more than a near cache holds, and how many nodes ahead they
+/// are then asked for.
+const FAR: usize = 1 << 13;
+const AHEAD: usize = 6;
+
+/// How many times fewer than the nodes the neighbours of a batch are where only
+/// their rows are looked at.
+const FEW: usize = 4;
+
 /// How many levels of a search are kept side by side.
 const KEPT: usize = 4;
 
@@ -1001,6 +1309,10 @@ struct Reach<R> {
     /// each, for `l < made[x]`.
     rows: [Vec<R>; KEPT],
     made: Vec<u8>,
+    /// Which of `rows[0]` hold any source, a bit each.
+    any: Vec<u64>,
+    /// Whether those are few.
+    few: bool,
     /// How many sources are farther from node `x` than those of the last level
     /// that was counted.
     left: Vec<u32>,
@@ -1012,6 +1324,8 @@ impl<R: Row> Default for Reach<R> {
         Reach {
             rows: Default::default(),
             made: Vec::new(),
+            any: Vec::new(),
+            few: false,
             left: Vec::new(),
             all: R::NONE,
         }
@@ -1032,6 +1346,7 @@ impl<R: Row> Default for Reach<R> {
 /// another one asks for them.
 fn batch_counts<R: Row>(
     ego: &Ego,
+    turn: &Turn,
     part: Range<usize>,
     batch: usize,
     reach: &mut Reach<R>,
@@ -1039,53 +1354,88 @@ fn batch_counts<R: Row>(
     let (n, base) = (part.len(), part.start);
     let from = batch * R::SOURCES;
     let to = (from + R::SOURCES).min(n);
-    reach.all = R::NONE;
+    let sources = &turn.order[from..to];
     reach.made.clear();
     reach.made.resize(n, 1);
-    reach.left.clear();
-    reach.left.resize(n, (to - from) as u32);
-    reach.rows[0].clear();
-    reach.rows[0].resize(n, R::NONE);
-    for x in from..to {
-        let (word, bit) = ((x - from) / 64, 1u64 << ((x - from) % 64));
+    if reach.rows[0].len() < n {
+        reach.rows[0].resize(n, R::NONE);
+        reach.any.resize(n.div_ceil(64), 0);
+        reach.left.resize(n, 0);
+    }
+    let ends: usize = sources
+        .iter()
+        .map(|&x| ego.list(base + x as usize).len())
+        .sum();
+    reach.few = ends * FEW < n;
+    reach.all = R::NONE;
+    for (i, &x) in sources.iter().enumerate() {
+        let (word, bit) = (i / 64, 1u64 << (i % 64));
         reach.all.words_mut()[word] |= bit;
-        reach.rows[0][x].words_mut()[word] |= bit;
-        reach.left[x] -= 1;
-        for &y in ego.list(base + x) {
+        reach.rows[0][x as usize].words_mut()[word] |= bit;
+        let near = ego.list(base + x as usize);
+        for &y in near {
             reach.rows[0][y as usize - base].words_mut()[word] |= bit;
-            reach.left[y as usize - base] -= 1;
+        }
+        if reach.few {
+            for y in near.iter().map(|&y| y as usize - base).chain([x as usize]) {
+                reach.any[y / 64] |= 1 << (y % 64);
+            }
         }
     }
-    // The pairs yet to be found. A pair in the batch is found from both ends,
-    // another is counted for both.
-    let pairs = |inside: u64, after: u64| inside + 2 * after;
-    let sum = |left: &[u32]| left.iter().map(|&l| u64::from(l)).sum::<u64>();
-    let all = pairs(
+    // A pair in the batch is found from both ends, another is counted for both.
+    let pairs = |found: [u64; 2]| found[0] + 2 * found[1];
+    let mut left = pairs([
         ((to - from) * (to - from - 1)) as u64,
         ((to - from) * (n - to)) as u64,
-    );
-    let mut left = pairs(sum(&reach.left[from..to]), sum(&reach.left[to..]));
-    let mut counts = vec![all - left];
+    ]);
+    // The pairs of distance 1 are counted beside those of 2.
+    let (mut counts, mut near) = (vec![0], [0, 0]);
     // A component has no pair without a path.
     for level in 1..KEPT {
-        if left == 0 {
-            return counts;
-        }
         reach.rows[level].resize(n.max(reach.rows[level].len()), R::NONE);
         let mut found = [0, 0];
-        for x in from..n {
+        for (x, &place) in turn.place.iter().enumerate() {
+            let place = place as usize;
+            if place < from {
+                continue;
+            }
+            let after = usize::from(place >= to);
+            if level == 1 {
+                // Not the node itself.
+                let others = (to - from - 1 + after) as u32;
+                reach.left[x] = match reach.few && reach.any[x / 64] >> (x % 64) & 1 == 0 {
+                    true => others,
+                    false => reach.rows[0][x].missing(&reach.all),
+                };
+                near[after] += u64::from(others - reach.left[x]);
+            }
             if reach.left[x] > 0 {
+                if level > 1 && n > FAR && x + AHEAD < n {
+                    for &y in ego.list(base + x + AHEAD).iter().take(2 * LOOK) {
+                        prefetch(&reach.rows[level - 1], y as usize - base);
+                    }
+                }
                 reach.make(ego, base, level, x);
                 let missing = reach.rows[level][x].missing(&reach.all);
-                found[usize::from(x >= to)] += u64::from(reach.left[x] - missing);
+                found[after] += u64::from(reach.left[x] - missing);
                 reach.left[x] = missing;
             }
         }
-        let found = pairs(found[0], found[1]);
-        counts.push(found);
-        left -= found;
+        if level == 1 {
+            counts[0] = pairs(near);
+            left -= counts[0];
+            if left == 0 {
+                break;
+            }
+        }
+        counts.push(pairs(found));
+        left -= pairs(found);
+        if left == 0 {
+            break;
+        }
     }
     if left == 0 {
+        reach.empty(n);
         return counts;
     }
     // A long way round: all rows, two levels at a time.
@@ -1095,25 +1445,40 @@ fn batch_counts<R: Row>(
     let [.., next, now] = &mut reach.rows;
     while left > 0 {
         let mut found = [0, 0];
-        for x in 0..n {
+        for (x, &place) in turn.place.iter().enumerate() {
+            let place = place as usize;
             let mut row = now[x];
             take(&mut row, &reach.all, ego.list(base + x), now, base);
-            if x >= from {
+            if place >= from {
                 let missing = row.missing(&reach.all);
-                found[usize::from(x >= to)] += u64::from(reach.left[x] - missing);
+                found[usize::from(place >= to)] += u64::from(reach.left[x] - missing);
                 reach.left[x] = missing;
             }
             next[x] = row;
         }
-        let found = pairs(found[0], found[1]);
-        counts.push(found);
-        left -= found;
+        counts.push(pairs(found));
+        left -= pairs(found);
         std::mem::swap(now, next);
     }
+    reach.empty(n);
     counts
 }
 
 impl<R: Row> Reach<R> {
+    /// Empties the first rows of `n` nodes.
+    fn empty(&mut self, n: usize) {
+        if !self.few {
+            self.rows[0][..n].fill(R::NONE);
+            return;
+        }
+        for (i, word) in self.any[..n.div_ceil(64)].iter_mut().enumerate() {
+            while *word != 0 {
+                self.rows[0][i * 64 + word.trailing_zeros() as usize] = R::NONE;
+                *word &= *word - 1;
+            }
+        }
+    }
+
     /// Makes the rows of node `x` of the component from `base` up to `level`,
     /// and those they need.
     fn make(&mut self, ego: &Ego, base: usize, level: usize, x: usize) {
@@ -1122,7 +1487,11 @@ impl<R: Row> Reach<R> {
             let level = usize::from(self.made[x]);
             let mut row = self.rows[level - 1][x];
             if level == 1 {
-                take(&mut row, &self.all, near, &self.rows[0], base);
+                if self.few {
+                    take_marked(&mut row, &self.all, near, &self.rows[0], &self.any, base);
+                } else {
+                    take(&mut row, &self.all, near, &self.rows[0], base);
+                }
             } else {
                 for some in near.chunks(LOOK) {
                     if row.is(&self.all) {
@@ -1158,17 +1527,18 @@ pub struct LocalBridges {
 /// The local bridges of `topo` over the edges `mask` keeps (see
 /// [`local_bridges_from`]).
 pub fn local_bridges(topo: &Topology, mask: Option<&EdgeMask>) -> LocalBridges {
-    local_bridges_from(topo, mask, &lowpoint(topo, mask))
+    local_bridges_from(topo, mask, None)
 }
 
 /// The edges of the simple undirected view whose ends have no common
-/// neighbour, with their spans, `search` being the lowpoint search over the
-/// same `topo` and `mask`.
+/// neighbour, with their spans. `search` is the lowpoint search over the same
+/// `topo` and `mask`, where it has been run; without it the bridges are found
+/// for less ([`TwoEdge`]).
 ///
 /// Each edge is taken at its end of higher degree. That end's neighbours are
 /// marked, and the other end's are read until one is: at once for most edges
-/// of a graph with triangles. The search says which of the edges left are
-/// bridges, and have no other path to look for. Each other edge is on a cycle,
+/// of a graph with triangles. Which of the edges left are bridges, and have no
+/// other path to look for, is known before. Each other edge is on a cycle,
 /// mostly a short one, and the work of finding it is shared by all the edges
 /// taken at one node:
 ///
@@ -1180,13 +1550,16 @@ pub fn local_bridges(topo: &Topology, mask: Option<&EdgeMask>) -> LocalBridges {
 ///   that stops where they meet, halfway round the shortest cycle
 ///   ([`Detour`]). On one long cycle every edge reads all of it.
 ///
+/// Where the ball would read far more than that saves, as beside a hub, each
+/// edge is searched for on its own from the start.
+///
 /// Which of these runs depends on what the searches before it cost
 /// ([`Costs`]), so on the threads. What they find does not: each gives the
 /// length of a shortest way round, or leaves the edge to the next.
 pub fn local_bridges_from(
     topo: &Topology,
     mask: Option<&EdgeMask>,
-    search: &Lowpoint,
+    search: Option<&Lowpoint>,
 ) -> LocalBridges {
     #[derive(Default)]
     struct Scratch {
@@ -1201,9 +1574,46 @@ pub fn local_bridges_from(
     let view = undirected_view(topo, mask);
     let adj = view.get();
     let n = topo.n_nodes();
+    let groups = search.is_none().then(|| TwoEdge::of(adj));
+    let is_only_way = |a: u32, b: u32| match (search, &groups) {
+        (Some(search), _) => search.is_only_way(a, b),
+        (None, groups) => groups.as_ref().is_some_and(|g| g.is_only_way(a, b)),
+    };
+    // Whether `a` and `b` have no common neighbour, those of `a` in `near`.
+    let alone = |near: &Marks, b: u32| !adj.neighbors(b).iter().any(|&w| near.has(w));
+
+    // The edges of a node with a large share of all are shared out: one task
+    // for it could outlast all the others.
+    let share = adj.targets.len() / (256 * current_num_threads());
+    let is_hub = |a: u32| adj.degree(a) >= share.max(LEAST_HUB);
+    let hubs = (0..n as u32).filter(|&a| is_hub(a));
+    let of_hubs: Vec<Vec<(u32, u32)>> = hubs
+        .map(|a| {
+            let mine = adj.neighbors(a);
+            let mut near = Marks::default();
+            near.set(n, mine.iter().copied());
+            let reads = mine.iter().map(|&x| adj.degree(x)).sum();
+            let blocks = mine.len().div_ceil(HUB_BLOCK);
+            let rows = each_of(blocks, 1, |i, detour: &mut Detour| {
+                let some = &mine[i * HUB_BLOCK..mine.len().min((i + 1) * HUB_BLOCK)];
+                let below = some.iter().filter(|b| lower(adj, **b, a));
+                let rows = below.filter(|b| alone(&near, **b)).map(|&b| {
+                    let span = match is_only_way(a, b) {
+                        true => None,
+                        false => detour.length(adj, &near, reads, a, b),
+                    };
+                    (b, span.unwrap_or(0))
+                });
+                rows.collect::<Vec<_>>()
+            });
+            rows.concat()
+        })
+        .collect();
+
     // Per node, its local bridges to nodes below it: the other end, ascending,
     // and the span, 0 for a bridge.
-    let found: Vec<Vec<(u32, u32)>> = each_with(n, |a, scratch: &mut Scratch| {
+    let degree = |a: usize| adj.degree(a as u32);
+    let mut found: Vec<Vec<(u32, u32)>> = each_with(n, degree, |a, scratch: &mut Scratch| {
         let Scratch {
             near,
             rings,
@@ -1213,67 +1623,97 @@ pub fn local_bridges_from(
             around,
         } = scratch;
         let a = a as u32;
+        if is_hub(a) {
+            return Vec::new();
+        }
         let mine = adj.neighbors(a);
         near.set(n, mine.iter().copied());
-        let alone = |b: &u32| !adj.neighbors(*b).iter().any(|&w| near.has(w));
         let below = mine.iter().copied().filter(|&b| lower(adj, b, a));
-        let mut rows: Vec<(u32, u32)> = below.filter(alone).map(|b| (b, 0)).collect();
-        near.clear(mine.iter().copied());
+        let rows: Vec<(u32, u32)> = below.filter(|&b| alone(near, b)).map(|b| (b, 0)).collect();
         around.clear();
-        let other_way = |b: &u32| !search.is_only_way(a, *b);
+        let other_way = |b: &u32| !is_only_way(a, *b);
         around.extend(rows.iter().map(|r| r.0).filter(other_way));
+        let rows = spans(adj, a, rows, near, rings, ball, detour, costs, around);
+        near.clear(mine.iter().copied());
+        rows
+    });
+    for (a, rows) in (0..n as u32).filter(|&a| is_hub(a)).zip(of_hubs) {
+        found[a as usize] = rows;
+    }
+    first_rows(topo, mask, adj, &found)
+}
+
+/// The least degree of a node whose edges [`local_bridges_from`] shares out, and
+/// how many of them are one task.
+const LEAST_HUB: usize = if cfg!(test) { 64 } else { 1 << 14 };
+const HUB_BLOCK: usize = if cfg!(test) { 16 } else { 256 };
+
+/// `rows`, the edges from `a` to its neighbours below it that it has no common
+/// neighbour with, with the spans of those to `around`, which have one. The
+/// neighbours of `a` are in `near`; `around` is used up.
+#[allow(clippy::too_many_arguments)] // The parts of one scratch.
+fn spans(
+    adj: &UndirectedCsr,
+    a: u32,
+    mut rows: Vec<(u32, u32)>,
+    near: &Marks,
+    rings: &mut Rings,
+    ball: &mut Ball,
+    detour: &mut Detour,
+    costs: &mut Costs,
+    around: &mut Vec<u32>,
+) -> Vec<(u32, u32)> {
+    if around.is_empty() {
+        return rows;
+    }
+    let mut set = |b: u32, span: Option<u32>| {
+        let at = rows.binary_search_by_key(&b, |r| r.0);
+        rows[at.expect("one of them")].1 = span.unwrap_or(0);
+    };
+    // Where few ways round are short, the search for the long ones finds
+    // those too.
+    if costs.rarely_short() && rings.serves(adj, a, around.len()) {
+        rings.search(adj, a, around, |b, span| set(b, Some(span)));
         if around.is_empty() {
             return rows;
         }
-        let mut set = |b: u32, span: Option<u32>| {
-            let at = rows.binary_search_by_key(&b, |r| r.0);
-            rows[at.expect("one of them")].1 = span.unwrap_or(0);
-        };
-        // Where few ways round are short, the search for the long ones finds
-        // those too.
-        if costs.rarely_short() && rings.serves(adj, a, around.len()) {
-            rings.search(adj, a, around, |b, span| set(b, Some(span)));
-            if around.is_empty() {
-                return rows;
-            }
+    }
+    let all: usize = adj.neighbors(a).iter().map(|&x| adj.degree(x)).sum();
+    let Some(reads) = ball.mark(adj, a, around) else {
+        for &b in around.iter() {
+            set(b, detour.length(adj, near, all, a, b));
         }
-        let Some(reads) = ball.mark(adj, a, around) else {
-            for &b in around.iter() {
-                set(b, detour.length(adj, a, b));
-            }
-            return rows;
-        };
-        let edges = around.len();
-        around.retain(|&b| match ball.short(adj, a, b, reads) {
-            Short::Is(span) => {
-                set(b, Some(span));
-                false
-            }
-            Short::Longer => true,
-            Short::Costly => {
-                set(b, detour.length(adj, a, b));
-                false
-            }
-        });
-        costs.longer.add(around.len() as f32 / edges as f32);
-        if !around.is_empty() {
-            let asked = around.len();
-            let together = costs.together(asked) && rings.serves(adj, a, asked);
-            let before = rings.reads + ball.reads + detour.reads;
-            if together {
-                rings.search(adj, a, around, |b, span| set(b, Some(span)));
-            }
-            for &b in around.iter() {
-                let long = ball.long(adj, a, b, reads);
-                set(b, long.or_else(|| detour.length(adj, a, b)));
-            }
-            let spent = rings.reads + ball.reads + detour.reads - before;
-            costs.learn(together, asked, spent);
+        return rows;
+    };
+    let edges = around.len();
+    around.retain(|&b| match ball.short(adj, a, b, reads) {
+        Short::Is(span) => {
+            set(b, Some(span));
+            false
         }
-        ball.clear(adj, a);
-        rows
+        Short::Longer => true,
+        Short::Costly => {
+            set(b, detour.length(adj, near, all, a, b));
+            false
+        }
     });
-    first_rows(topo, mask, adj, &found)
+    costs.longer.add(around.len() as f32 / edges as f32);
+    if !around.is_empty() {
+        let asked = around.len();
+        let together = costs.together(asked) && rings.serves(adj, a, asked);
+        let before = rings.reads + ball.reads + detour.reads;
+        if together {
+            rings.search(adj, a, around, |b, span| set(b, Some(span)));
+        }
+        for &b in around.iter() {
+            let long = ball.long(adj, a, b, reads);
+            set(b, long.or_else(|| detour.length(adj, near, all, a, b)));
+        }
+        let spent = rings.reads + ball.reads + detour.reads - before;
+        costs.learn(together, asked, spent);
+    }
+    ball.clear(adj, a);
+    rows
 }
 
 /// Whether the edge between `b` and `a` is taken at `a`: the end of higher
@@ -2155,15 +2595,28 @@ struct Detour {
 
 impl Detour {
     /// The fewest edges on a path from `a` to `b` that does not use the edge
-    /// between them.
-    fn length(&mut self, adj: &UndirectedCsr, a: u32, b: u32) -> Option<u32> {
-        let ends = [a, b];
+    /// between them, the two having no common neighbour. The neighbours of `a`
+    /// are in `near`, and have `reads` neighbours in all.
+    fn length(
+        &mut self,
+        adj: &UndirectedCsr,
+        near: &Marks,
+        reads: usize,
+        a: u32,
+        b: u32,
+    ) -> Option<u32> {
+        if self.is_three(adj, near, a, b) {
+            return Some(3);
+        }
+        if self.is_four(adj, a, b) {
+            return Some(4);
+        }
         self.from.resize(adj.offsets.len() - 1, 0);
-        for (side, &v) in ends.iter().enumerate() {
+        for (side, v) in [a, b].into_iter().enumerate() {
             self.from[v as usize] = side as u8 + 1;
             self.reached[side].push(v);
         }
-        let found = self.search(adj, ends);
+        let found = self.search(adj, near, reads, a, b);
         for side in &mut self.reached {
             for v in side.drain(..) {
                 self.from[v as usize] = 0;
@@ -2172,16 +2625,85 @@ impl Detour {
         found
     }
 
-    fn search(&mut self, adj: &UndirectedCsr, ends: [u32; 2]) -> Option<u32> {
+    /// Whether the neighbours of highest degree of `a` and of `b`, other than
+    /// each other, have a neighbour in common, which makes a way of 4 edges
+    /// where there is none of 3. Only looked for where it is likely, and not
+    /// for long: false does not say that there is none.
+    fn is_four(&mut self, adj: &UndirectedCsr, a: u32, b: u32) -> bool {
+        let top = |of: u32, not: u32| {
+            let near = adj.neighbors(of).iter().copied().filter(|x| *x != not);
+            near.max_by_key(|&x| adj.degree(x))
+        };
+        let (Some(x), Some(y)) = (top(a, b), top(b, a)) else {
+            return false;
+        };
+        let (x, y) = (adj.neighbors(x), adj.neighbors(y));
+        let n = adj.offsets.len() - 1;
+        if x.len() * y.len() < 4 * n {
+            return false;
+        }
+        let (mut i, mut j) = (0, 0);
+        for _ in 0..MOST_MERGED {
+            let (Some(p), Some(q)) = (x.get(i), y.get(j)) else {
+                break;
+            };
+            if p == q {
+                self.reads += (i + j) as u64;
+                return true;
+            }
+            i += usize::from(p < q);
+            j += usize::from(q < p);
+        }
+        self.reads += (i + j) as u64;
+        false
+    }
+
+    /// Whether a neighbour of `b` has one of `a`'s as its own.
+    ///
+    /// Each list is read until one is, or where it is far longer than `a`'s,
+    /// searched for those.
+    fn is_three(&mut self, adj: &UndirectedCsr, near: &Marks, a: u32, b: u32) -> bool {
+        let mine = adj.neighbors(a);
+        adj.neighbors(b).iter().filter(|y| **y != a).any(|&y| {
+            let theirs = adj.neighbors(y);
+            if theirs.len() > SEARCH_RATIO * mine.len() {
+                self.reads += mine.len() as u64;
+                let mut others = mine.iter().filter(|x| **x != b);
+                return others.any(|x| theirs.binary_search(x).is_ok());
+            }
+            let at = theirs.iter().position(|&z| z != b && near.has(z));
+            self.reads += at.unwrap_or(theirs.len()) as u64;
+            at.is_some()
+        })
+    }
+
+    fn search(
+        &mut self,
+        adj: &UndirectedCsr,
+        near: &Marks,
+        reads: usize,
+        a: u32,
+        b: u32,
+    ) -> Option<u32> {
         // Of each side: where the farthest nodes reached begin, and how many
-        // neighbours they have.
+        // neighbours they have. That of `a` starts from its neighbours, which
+        // are looked up in `near` until they are to be read.
         let mut start = [0, 0];
-        let mut cost = ends.map(|v| adj.degree(v));
+        let mut cost = [reads, adj.degree(b)];
+        let mut looked_up = true;
         // Each level adds an edge. All nodes nearer to an end than its
         // farthest ones are read, so the first edge that joins the two sides
         // is halfway round a shortest path.
-        for length in 1.. {
+        for length in 2.. {
             let side = usize::from(cost[1] < cost[0]);
+            if side == 0 && looked_up {
+                looked_up = false;
+                start[0] = 1;
+                for x in adj.neighbors(a).iter().copied().filter(|x| *x != b) {
+                    self.from[x as usize] = 1;
+                    self.reached[0].push(x);
+                }
+            }
             let (from, reached) = (&mut self.from, &mut self.reached[side]);
             let level = start[side]..reached.len();
             if level.is_empty() {
@@ -2194,6 +2716,9 @@ impl Detour {
                 let v = reached[i];
                 for &w in adj.neighbors(v) {
                     match from[w as usize] {
+                        // Only `b`'s side comes to one: the neighbours of `a`
+                        // are on its own as soon as that is read.
+                        0 if looked_up && near.has(w) => return Some(length),
                         0 => {
                             from[w as usize] = side as u8 + 1;
                             reached.push(w);
@@ -2201,7 +2726,7 @@ impl Detour {
                         }
                         f if usize::from(f) == side + 1 => {}
                         // The edge itself.
-                        _ if v == ends[side] && w == ends[1 - side] => {}
+                        _ if v == b && w == a => {}
                         _ => return Some(length),
                     }
                 }
@@ -2210,6 +2735,13 @@ impl Detour {
         unreachable!("the levels run out before the lengths do")
     }
 }
+
+/// How many steps [`Detour::is_four`] looks for a common neighbour.
+const MOST_MERGED: usize = 1 << 12;
+
+/// How many times longer than `a`'s list one is that is searched for its
+/// entries, instead of read.
+const SEARCH_RATIO: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -2268,7 +2800,8 @@ mod tests {
     /// [`effective_size`] as the sum it is defined to be, one row after the other.
     fn effective_size_in_order((adj, m): (UndirectedCsr, Vec<f64>)) -> EffectiveSize {
         let strongest = per_node(&adj, &m, |m| m.iter().copied().fold(0.0, f64::max));
-        let size = each_with(adj.offsets.len() - 1, |u, ties: &mut Ties| {
+        let degree = |u: usize| adj.degree(u as u32);
+        let size = each_with(adj.offsets.len() - 1, degree, |u, ties: &mut Ties| {
             let mine = &m[adj.offsets[u] as usize..adj.offsets[u + 1] as usize];
             if mine.is_empty() {
                 return None;
@@ -2490,6 +3023,8 @@ mod tests {
             want.span.push(round.get(&b).copied());
         }
         assert_eq!(local_bridges(t, mask), want);
+        let search = crate::algo::lowpoint(t, mask);
+        assert_eq!(local_bridges_from(t, mask, Some(&search)), want);
     }
 
     #[test]
@@ -2538,6 +3073,25 @@ mod tests {
         assert_eq!(spans.iter().filter(|s| s.is_none()).count(), 3);
     }
 
+    /// [`Detour`]'s answer by a search from `a` alone, over all lengths.
+    fn one_way_round(adj: &UndirectedCsr, a: u32, b: u32) -> Option<u32> {
+        let mut far = vec![u32::MAX; adj.offsets.len() - 1];
+        far[a as usize] = 0;
+        let mut queue = std::collections::VecDeque::from([a]);
+        while let Some(v) = queue.pop_front() {
+            if v == b {
+                return Some(far[b as usize]);
+            }
+            for &w in adj.neighbors(v) {
+                if (v, w) != (a, b) && far[w as usize] == u32::MAX {
+                    far[w as usize] = far[v as usize] + 1;
+                    queue.push_back(w);
+                }
+            }
+        }
+        None
+    }
+
     /// The search for all of a node's edges at once finds what the search for
     /// one does, whatever [`Costs`] would choose, and leaves few to that.
     #[test]
@@ -2578,8 +3132,16 @@ mod tests {
                     .filter(apart)
                     .step_by(1 + a as usize % 2);
                 let want: Vec<(u32, u32)> = apart
-                    .filter_map(|b| Some((b, detour.length(adj, a, b)?)))
+                    .filter_map(|b| Some((b, one_way_round(adj, a, b)?)))
                     .collect();
+                let mut near = Marks::default();
+                near.set(t.n_nodes(), mine.iter().copied());
+                let reads = mine.iter().map(|&x| adj.degree(x)).sum();
+                for &(b, span) in &want {
+                    let got = detour.length(adj, &near, reads, a, b);
+                    assert_eq!(got, Some(span), "{a} - {b}");
+                    assert!(detour.from.iter().all(|f| *f == 0));
+                }
                 let mut around: Vec<u32> = want.iter().map(|r| r.0).collect();
                 let mut got = Vec::new();
                 rings.search(adj, a, &mut around, |b, span| got.push((b, span)));
@@ -2603,6 +3165,29 @@ mod tests {
         let view = undirected_view(&t, None);
         Rings::default().search(view.get(), 1, &mut around, |_, _| unreachable!());
         assert_eq!(around, [0, 2]);
+    }
+
+    /// An ego net put together by all threads is the one that one makes.
+    #[test]
+    fn a_shared_ego_net_is_the_same() {
+        let mut large = 0;
+        for (t, _) in crate::topology::tests::undirected_cases() {
+            let view = undirected_view(&t, None);
+            let (adj, (ties, rank1)) = (view.get(), Forward::ranked(view.get()));
+            let (mut one, mut all) = (Ego::default(), Ego::default());
+            for u in 0..t.n_nodes() as u32 {
+                let near = adj.neighbors(u);
+                let any = one.gather(&ties, &rank1, near, false);
+                assert_eq!(all.gather(&ties, &rank1, near, true), any);
+                if any {
+                    assert_eq!(one.offsets, all.offsets);
+                    assert_eq!(one.targets, all.targets);
+                    assert_eq!(one.parts, all.parts);
+                    large += usize::from(near.len() >= SHARED_OUT);
+                }
+            }
+        }
+        assert!(large > 0, "no large ego net");
     }
 
     #[test]

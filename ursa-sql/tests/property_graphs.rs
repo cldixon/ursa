@@ -416,3 +416,108 @@ async fn a_graph_of_vertex_tables_only() {
         "graph 'roster' has no edge tables, so there is nothing for an algorithm to run on",
     );
 }
+
+/// `MATCHNUM()` (SQL/PGQ's G803, URSA-144) numbers the matches of a pattern:
+/// 1, 2, …, whatever plans the pattern takes.
+#[tokio::test]
+async fn matchnum_numbers_the_matches() {
+    let ctx = ursa_engine::new_session();
+    ok(&ctx, STUDENTS).await;
+    ok(
+        &ctx,
+        "CREATE PROPERTY GRAPH pg
+           VERTEX TABLES (Student)
+           EDGE TABLES (know SOURCE KEY (src) REFERENCES Student (id)
+                             DESTINATION KEY (dst) REFERENCES Student (id))",
+    )
+    .await;
+    // Every match has its own number, from 1 to the number of matches.
+    let numbered = |pattern: &str, columns: &str| {
+        format!(
+            "SELECT count(*) AS matches, count(DISTINCT n) AS numbers, min(n) AS first, \
+             max(n) AS last FROM GRAPH_TABLE (pg MATCH {pattern} COLUMNS ({columns}))"
+        )
+    };
+    for (pattern, columns, matches) in [
+        // Joins.
+        (
+            "(a:Student)-[k:know]->(b:Student)",
+            "MATCHNUM() AS n, a.id",
+            8,
+        ),
+        (
+            "(a:Student)-[k:know]->(b:Student)",
+            "a.*, matchnum() AS n, b.name AS b",
+            8,
+        ),
+        // An undirected edge: two plans under a UNION ALL.
+        (
+            "(a:Student)-[k:know]-(b:Student)",
+            "b.id, MATCHNUM() AS n",
+            16,
+        ),
+        // Two edges, and a condition.
+        (
+            "(a:Student)-[k:know]->(b:Student)-[l:know]->(c:Student) WHERE a.id <> c.id",
+            "MATCHNUM() AS n",
+            9,
+        ),
+        // A path search.
+        (
+            "p = ANY SHORTEST (a:Student WHERE a.id = 0)-[k:know]->+(b:Student)",
+            "MATCHNUM() AS n, path_length(p) AS hops",
+            4,
+        ),
+    ] {
+        assert_contains(
+            &ok(&ctx, &numbered(pattern, columns)).await,
+            &format!("| {matches} | {matches} | 1 | {matches} |"),
+        );
+    }
+    // Without an alias it is named as written, and it is a BIGINT; the query
+    // around the pattern computes with it.
+    assert_contains(
+        &ok(
+            &ctx,
+            "SELECT \"matchnum()\" * 10 AS tens, arrow_typeof(\"matchnum()\") AS type
+             FROM GRAPH_TABLE (pg MATCH (a:Student WHERE a.id = 4)-[k:know]->(b:Student)
+                               COLUMNS (MATCHNUM(), b.id))",
+        )
+        .await,
+        "| 10 | Int64 |",
+    );
+    assert_contains(
+        &ok(
+            &ctx,
+            "SELECT count(*) AS kept FROM GRAPH_TABLE (pg MATCH (a:Student)-[k:know]->(b:Student)
+                               COLUMNS (MATCHNUM() AS \"N\")) WHERE \"N\" <= 3",
+        )
+        .await,
+        "| 3 |",
+    );
+    for (columns, condition) in [
+        ("MATCHNUM() + 1 AS n", ""),
+        ("a.id", "WHERE MATCHNUM() = 1"),
+    ] {
+        assert_contains(
+            &err(
+                &ctx,
+                &format!(
+                    "SELECT * FROM GRAPH_TABLE (pg MATCH (a:Student)-[k:know]->(b:Student) \
+                     {condition} COLUMNS ({columns}))"
+                ),
+            )
+            .await,
+            "MATCHNUM() numbers the matches, so it is a column of its own",
+        );
+    }
+    assert_contains(
+        &err(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:Student)-[k:know]->(b:Student)
+                                        COLUMNS (MATCHNUM(a) AS n))",
+        )
+        .await,
+        "MATCHNUM() takes no argument",
+    );
+}

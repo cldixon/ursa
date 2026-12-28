@@ -24,7 +24,7 @@
 //! default. They are still the same for a given seed on any thread count.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -32,6 +32,7 @@ use crate::parallel::*;
 use crate::prefetch::prefetch;
 
 use super::linked::Linked;
+use super::moving::{self, move_in_order, tally, Neighboring, Share, UNMET};
 use super::rng::{shuffled_order, DEFAULT_SEED};
 use super::subrounds::{places, run_of, sub_rounds};
 use super::trace::{self, Stopwatch};
@@ -247,8 +248,20 @@ pub fn louvain_levels(
 
 /// The communities `given` puts the working nodes in, contiguous by first
 /// appearance, a node without one alone.
-fn start_of(given: impl Iterator<Item = Option<u32>>) -> Vec<u32> {
-    let mut number: HashMap<u32, u32> = HashMap::new();
+fn start_of(given: impl Iterator<Item = Option<u32>> + Clone) -> Vec<u32> {
+    // The numbers mostly come from a run before, so they are near the node
+    // count at most: a table then, not a map.
+    let (nodes, most) = (given.clone()).fold((0usize, 0u32), |(nodes, most), c| {
+        (nodes + 1, most.max(c.unwrap_or(0)))
+    });
+    let mut dense = vec![
+        u32::MAX;
+        match dense_numbers(most, nodes) {
+            true => most as usize + 1,
+            false => 0,
+        }
+    ];
+    let mut sparse: HashMap<u32, u32> = HashMap::new();
     let mut next = 0u32;
     let mut fresh = || {
         next += 1;
@@ -256,10 +269,23 @@ fn start_of(given: impl Iterator<Item = Option<u32>>) -> Vec<u32> {
     };
     given
         .map(|c| match c {
-            Some(c) => *number.entry(c).or_insert_with(&mut fresh),
+            Some(c) if dense.is_empty() => *sparse.entry(c).or_insert_with(&mut fresh),
+            Some(c) => {
+                let number = &mut dense[c as usize];
+                if *number == u32::MAX {
+                    *number = fresh();
+                }
+                *number
+            }
             None => fresh(),
         })
         .collect()
+}
+
+/// Whether numbers up to `most`, one per node of `nodes`, are few enough for a
+/// table with a place for each.
+fn dense_numbers(most: u32, nodes: usize) -> bool {
+    most as usize <= 4 * nodes + 1024
 }
 
 /// Rename the communities `labels` (contiguous) after the ones `initial` put
@@ -276,37 +302,91 @@ pub fn keep_community_numbers(labels: &mut [u32], initial: &[Option<u32>]) {
         initial.len(),
         "one community or none per node"
     );
-    let k = labels.iter().max().map_or(0, |&m| m as usize + 1);
-    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
-    for (&c, i) in labels.iter().zip(initial) {
-        if let Some(i) = *i {
-            *shared.entry((c, i)).or_default() += 1;
-        }
-    }
-    let mut pairs: Vec<(Reverse<u32>, u32, u32)> = shared
-        .into_iter()
-        .map(|((c, i), nodes)| (Reverse(nodes), c, i))
+    let k = labels
+        .par_iter()
+        .copied()
+        .max()
+        .map_or(0, |m| m as usize + 1);
+    // Each node's two communities, sorted, so that a pair's nodes are side by
+    // side.
+    let mut both: Vec<u64> = (labels.par_iter().zip(initial.par_iter()))
+        .filter_map(|(&c, i)| i.map(|i| u64::from(c) << 32 | u64::from(i)))
         .collect();
-    pairs.sort_unstable();
+    both.par_sort_unstable();
+    let mut pairs: Vec<(Reverse<u32>, u32, u32)> = both
+        .chunk_by(|a, b| a == b)
+        .map(|nodes| {
+            let (c, i) = ((nodes[0] >> 32) as u32, nodes[0] as u32);
+            (Reverse(nodes.len() as u32), c, i)
+        })
+        .collect();
+    drop(both);
+    pairs.par_sort_unstable();
+    let most = initial.par_iter().map(|i| i.unwrap_or(0)).max();
     let mut name: Vec<Option<u32>> = vec![None; k];
-    let mut taken: HashSet<u32> = HashSet::new();
+    let mut taken = Numbers::to(most.unwrap_or(0), labels.len());
     for &(_, c, i) in &pairs {
         if name[c as usize].is_none() && taken.insert(i) {
             name[c as usize] = Some(i);
         }
     }
-    let used: HashSet<u32> = initial.iter().flatten().copied().collect();
-    let above = used.iter().max().map_or(0, |&m| u64::from(m) + 1);
+    let mut used = Numbers::to(most.unwrap_or(0), labels.len());
+    for &(_, _, i) in &pairs {
+        used.insert(i);
+    }
+    let above = match pairs.is_empty() {
+        true => 0,
+        false => u64::from(most.unwrap_or(0)) + 1,
+    };
     let mut free = (above..=u64::from(u32::MAX))
         .chain(0..above)
         .map(|x| x as u32)
-        .filter(|x| !used.contains(x));
+        .filter(|&x| !used.has(x));
     let name: Vec<u32> = name
         .into_iter()
         .map(|x| x.unwrap_or_else(|| free.next().expect("fewer communities than numbers")))
         .collect();
-    for label in labels {
-        *label = name[*label as usize];
+    labels
+        .par_iter_mut()
+        .for_each(|label| *label = name[*label as usize]);
+}
+
+/// A set of community numbers: a bit for each up to the largest, or, where
+/// that is far more than there are nodes, a hash set.
+enum Numbers {
+    Bits(Vec<u64>),
+    Hash(HashSet<u32>),
+}
+
+impl Numbers {
+    /// An empty set of numbers up to `most`, one per node of `nodes` at most.
+    fn to(most: u32, nodes: usize) -> Numbers {
+        match dense_numbers(most / 64, nodes) {
+            true => Numbers::Bits(vec![0; most as usize / 64 + 1]),
+            false => Numbers::Hash(HashSet::new()),
+        }
+    }
+
+    /// Add `x`; whether it is new.
+    fn insert(&mut self, x: u32) -> bool {
+        match self {
+            Numbers::Bits(words) => {
+                let (word, bit) = (&mut words[x as usize / 64], 1u64 << (x % 64));
+                let new = *word & bit == 0;
+                *word |= bit;
+                new
+            }
+            Numbers::Hash(set) => set.insert(x),
+        }
+    }
+
+    fn has(&self, x: u32) -> bool {
+        match self {
+            Numbers::Bits(words) => {
+                (words.get(x as usize / 64)).is_some_and(|word| word >> (x % 64) & 1 == 1)
+            }
+            Numbers::Hash(set) => set.contains(&x),
+        }
     }
 }
 
@@ -363,7 +443,7 @@ fn louvain_run(
             format!(
                 "louvain: working graph of {} nodes, {} edges built in {:.2} s",
                 graph.n(),
-                graph.targets.len() / 2,
+                graph.n_slots() / 2,
                 clock.secs()
             )
         });
@@ -411,7 +491,7 @@ fn louvain_run(
         let mut traced = tracing.then(|| LevelTrace {
             depth,
             nodes: graph.n(),
-            edges: graph.targets.len() / 2,
+            edges: graph.n_slots() / 2,
             moving_secs: moving_clock.secs(),
             moving,
             communities: c,
@@ -485,7 +565,7 @@ fn level_from(graph: &Graph, resolution: f64, seed: u64, start: Vec<u32>) -> Vec
     }
     let scale = resolution / graph.m2;
     by_weights!(&graph.weights, ws => {
-        super::moving::move_nodes(graph, ws, &graph.k, scale, seed, start)
+        moving::move_nodes(graph, ws, &graph.k, scale, seed, start)
     })
     .0
 }
@@ -677,12 +757,15 @@ fn one_level_counted(
     level: Option<&Linked>,
     pace: Pace,
 ) -> (Vec<u32>, Moving) {
-    by_weights!(&graph.weights, ws => one_level_in(graph, ws, resolution, seed, level, pace))
+    let share = Share::of_threads();
+    by_weights!(&graph.weights, ws => {
+        one_level_in(graph, ws, resolution, seed, level, pace, share)
+    })
 }
 
 /// What one level's serial local moving did: node visits, moves, and work in
 /// adjacency slots (a sweep is `sweep` of them), for [`trace`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Moving {
     visits: usize,
     moves: usize,
@@ -691,6 +774,10 @@ struct Moving {
 }
 
 /// [`one_level`] over the graph's weights `ws`, one copy per weight type.
+///
+/// The moves are those of visiting the nodes one at a time; on enough threads
+/// most of each visit is done ahead, in parallel (URSA-249, see
+/// [`super::moving`]).
 fn one_level_in<W: Weight>(
     graph: &Graph,
     ws: &[W],
@@ -698,182 +785,34 @@ fn one_level_in<W: Weight>(
     seed: u64,
     level: Option<&Linked>,
     pace: Pace,
+    share: Share,
 ) -> (Vec<u32>, Moving) {
     let n = graph.n();
     let n_full = level.map_or(n, Linked::n);
-    let mut moves = 0usize;
-    let mut comm: Vec<u32> = (0..n as u32).collect();
-    let mut tot: Vec<f64> = graph.k.clone(); // Σ weighted-degree of each community
-                                             // The visit order, and with `level`, the isolated visits before each of its
-                                             // nodes and after the last.
+    // The visit order, and with `level`, the isolated visits before each of its
+    // nodes and after the last.
     let (order, gaps, tail) = match level {
         None => (shuffled_order(n, seed), Vec::new(), 0),
         Some(l) => l.compact_order(&shuffled_order(n_full, seed)),
     };
-    let first_visits = order.len();
-    let mut visits = 0usize;
-    let mut visits_done = 0usize;
-    let mut queue: VecDeque<u32> = order.into();
-    let mut queued = vec![true; n];
-    // Weight from the current node into each neighbouring community, dense over
-    // community ids (`< n`), plus the communities touched for this node. Summed in
-    // adjacency order, exactly as a map entry would be, and reset after each node.
-    let mut weight_to = vec![0.0f64; n];
-    let mut seen = vec![false; n];
-    let mut touched: Vec<u32> = Vec::new();
-    // The touched communities a move to could beat staying, with their gains.
-    let mut better: Vec<(u32, f64)> = Vec::new();
-
     // Work is counted in adjacency slots visited (plus one per node visit), so a
     // sweep is `n + 2m` slots whatever the order in which nodes are visited.
-    let sweep = pace.sweep.unwrap_or(n_full + graph.targets.len()).max(1);
-    let budget = sweep.saturating_mul(pace.max_sweeps);
-    let (mut work, mut next_check) = (0usize, sweep);
-    // Raw gain (in `best_gain - stay` units) accumulated since the last check;
-    // `· 2 / m2` converts it to a modularity difference.
-    let mut gain = 0.0f64;
-
-    'visits: while let Some(u) = queue.pop_front() {
-        // The isolated nodes the full level visits just before this one: each
-        // adds one to `work`, and the check below runs after each, so each
-        // check falls on the first of them to reach `next_check`.
-        if level.is_some() {
-            let run = match visits.cmp(&first_visits) {
-                std::cmp::Ordering::Less => gaps[visits] as usize,
-                std::cmp::Ordering::Equal => tail as usize,
-                std::cmp::Ordering::Greater => 0,
-            };
-            visits += 1;
-            let end = work + run;
-            while end >= next_check {
-                // The visit that brings `work` to `next_check` runs the check.
-                let at = next_check;
-                if gain * 2.0 / graph.m2 < pace.threshold || at >= budget {
-                    break 'visits;
-                }
-                gain = 0.0;
-                next_check = at + sweep;
-            }
-            work = end;
-        }
-        queued[u as usize] = false;
-        visits_done += 1;
-        // The visit order is random, so each visit starts with cache misses:
-        // ask for the next node's adjacency, and for the one after it its
-        // place in the adjacency, community and degree (#268).
-        if let Some(&next) = queue.get(1) {
-            prefetch(&graph.offsets, next as usize);
-            prefetch(&comm, next as usize);
-            prefetch(&graph.k, next as usize);
-        }
-        if let Some(&next) = queue.front() {
-            let s = graph.offsets[next as usize];
-            if s < graph.targets.len() {
-                prefetch(&graph.targets, s);
-                prefetch(ws, s);
-            }
-        }
-        let ci = comm[u as usize];
-        let ku = graph.k[u as usize];
-        let (nbrs, wts) = graph.neighbors(ws, u);
-        work += nbrs.len() + 1;
-
-        // Weight from u into each neighbouring community. Each slot reads a
-        // neighbour's community, then that community's entries, all at
-        // random: ask for the community `PREFETCH` slots ahead, for its
-        // entries half as far ahead (by then the community has arrived), and
-        // for the total of each community met, which the scan below reads.
-        for (i, (&v, &w)) in nbrs.iter().zip(wts).enumerate() {
-            if let Some(&ahead) = nbrs.get(i + PREFETCH) {
-                prefetch(&comm, ahead as usize);
-            }
-            if let Some(&ahead) = nbrs.get(i + PREFETCH / 2) {
-                let c = comm[ahead as usize] as usize;
-                prefetch(&weight_to, c);
-                prefetch(&seen, c);
-            }
-            let c = comm[v as usize];
-            if !std::mem::replace(&mut seen[c as usize], true) {
-                touched.push(c);
-                prefetch(&tot, c as usize);
-            }
-            weight_to[c as usize] += w.get();
-        }
-
-        // Tentatively remove u from its community.
-        tot[ci as usize] -= ku;
-
-        // Gain of staying in ci (the baseline every move must strictly beat).
-        let stay = weight_to[ci as usize] - resolution * tot[ci as usize] * ku / graph.m2;
-        // Neighbour communities are scanned in ascending-id order, never in
-        // the order they were met: with the epsilon, "tie" is non-transitive,
-        // so scan order could change the partition. Ascending order with a
-        // strict improvement (> best + eps) keeps the smallest id on a tie
-        // (it's seen first) without letting chained near-ties drag the anchor.
-        //
-        // The best gain so far never drops below `stay`, so a community whose
-        // gain is not above `stay + eps` can never be taken, wherever it falls
-        // in the scan, and leaves the scan's state as it was. So only the
-        // others (usually none, or one or two) are kept, sorted and scanned:
-        // the same comparisons on the same values, in the same order, give
-        // the same choice as scanning every touched community (#268).
-        let bar = stay + 1e-12;
-        for &c in &touched {
-            let w_in = std::mem::take(&mut weight_to[c as usize]);
-            seen[c as usize] = false;
-            if c == ci {
-                continue;
-            }
-            let gain = w_in - resolution * tot[c as usize] * ku / graph.m2;
-            if gain > bar {
-                better.push((c, gain));
-            }
-        }
-        touched.clear();
-        if better.len() > 1 {
-            better.sort_unstable_by_key(|&(c, _)| c);
-        }
-        let mut best_c = ci;
-        let mut best_gain = stay;
-        for &(c, gain) in &better {
-            if gain > best_gain + 1e-12 {
-                best_gain = gain;
-                best_c = c;
-            }
-        }
-        better.clear();
-
-        // Commit (re-insert into the chosen community).
-        tot[best_c as usize] += ku;
-        comm[u as usize] = best_c;
-        if best_c != ci {
-            gain += best_gain - stay;
-            moves += 1;
-            for &v in nbrs {
-                if !queued[v as usize] && comm[v as usize] != best_c {
-                    queued[v as usize] = true;
-                    queue.push_back(v);
-                }
-            }
-        }
-
-        if work >= next_check {
-            if gain * 2.0 / graph.m2 < pace.threshold || work >= budget {
-                break;
-            }
-            gain = 0.0;
-            next_check = work + sweep;
-        }
-    }
-    // The scratch goes before renumbering allocates its own map.
-    drop((tot, queue, queued, weight_to, seen));
+    let sweep = pace.sweep.unwrap_or(n_full + graph.n_slots()).max(1);
+    let stop = moving::Pace::new(graph.m2, sweep, pace.threshold, pace.max_sweeps);
+    let rule = Neighboring {
+        resolution,
+        m2: graph.m2,
+    };
+    let alone = (0..n as u32).collect();
+    let stop = stop.with_gaps(gaps, tail);
+    let moved = move_in_order(graph, ws, &graph.k, rule, order, alone, stop, share);
     let moving = Moving {
-        visits: visits_done,
-        moves,
-        work,
+        visits: moved.visits,
+        moves: moved.moves,
+        work: moved.work,
         sweep,
     };
-    (renumber(&comm), moving)
+    (moved.comm, moving)
 }
 
 /// How far ahead in a node's adjacency [`one_level`] asks for a neighbour's
@@ -1242,13 +1181,20 @@ pub(super) struct Graph {
     /// so every sum [`Graph::aggregate`] forms (of these values and their
     /// halves) is exact, and the same in any order (#359).
     pub(super) exact: bool,
+    /// How many neighbours each node has, when a segment may list one more
+    /// than once: [`Weights::Counts`] hold a weight above 255 as several
+    /// entries, side by side, that add up to it (URSA-249). `None`: one entry
+    /// each.
+    distinct: Option<Vec<u32>>,
 }
 
 /// The weights of a [`Graph`]'s adjacency slots (#450). An unweighted level 0
 /// stores each slot's count of parallel edges in one byte, not eight: it is
-/// 1, or 2 for a reciprocal pair, and rarely more. Every other graph (weighted,
-/// any aggregated level, or a level 0 with more than 255 parallel edges
-/// between two nodes) stores `f64`s.
+/// 1, or 2 for a reciprocal pair, and rarely more. So does a level aggregated
+/// from whole weights, most of which are small on a large graph (URSA-249). A
+/// weight above 255 takes several entries ([`Graph::distinct`]). Every other
+/// graph (inexact weights, a weighted level 0, or so many large weights that
+/// splitting them takes over a quarter more entries) stores `f64`s.
 ///
 /// A count reads as `count as f64`, the value an `f64` store holds for it, so
 /// every sum sees the same operands in the same order: results are the same
@@ -1263,22 +1209,19 @@ pub(super) enum Weights {
 pub(super) trait Weight: Copy + Send + Sync + 'static {
     /// The weight, as every sum uses it.
     fn get(self) -> f64;
-    /// The weight of a slot coalescing `run` parallel unit edges (`run` fits).
-    fn run(run: usize) -> Self;
     /// Add `w` into `self` if the sum fits the store; `false` (and `self`
     /// unchanged) if it does not.
     fn merge(&mut self, w: Self) -> bool;
+    /// How many entries hold the whole weight `w`.
+    fn entries(w: f64) -> usize;
+    /// The first of the entries that hold `w`, taken from it.
+    fn take(w: &mut f64) -> Self;
 }
 
 impl Weight for u8 {
     #[inline(always)]
     fn get(self) -> f64 {
         f64::from(self)
-    }
-    #[inline(always)]
-    fn run(run: usize) -> Self {
-        debug_assert!(run <= u8::MAX as usize);
-        run as u8
     }
     #[inline(always)]
     fn merge(&mut self, w: Self) -> bool {
@@ -1290,6 +1233,16 @@ impl Weight for u8 {
             None => false,
         }
     }
+    #[inline(always)]
+    fn entries(w: f64) -> usize {
+        (w as usize).div_ceil(u8::MAX as usize).max(1)
+    }
+    #[inline(always)]
+    fn take(w: &mut f64) -> Self {
+        let part = w.min(f64::from(u8::MAX));
+        *w -= part;
+        part as u8
+    }
 }
 
 impl Weight for f64 {
@@ -1298,13 +1251,17 @@ impl Weight for f64 {
         self
     }
     #[inline(always)]
-    fn run(run: usize) -> Self {
-        run as f64
-    }
-    #[inline(always)]
     fn merge(&mut self, w: Self) -> bool {
         *self += w;
         true
+    }
+    #[inline(always)]
+    fn entries(_: f64) -> usize {
+        1
+    }
+    #[inline(always)]
+    fn take(w: &mut f64) -> Self {
+        *w
     }
 }
 
@@ -1367,11 +1324,14 @@ fn write_runs<W: Weight>(
                 while i < end {
                     let v = ts[i];
                     let run = ts[i..end].iter().take_while(|&&x| x == v).count();
-                    // `k <= i`: the entry is read before it is written.
-                    ts[k] = v;
-                    ws[k] = W::run(run);
-                    k += 1;
                     i += run;
+                    // At most `run` entries, over those just read.
+                    let mut left = run as f64;
+                    for _ in 0..W::entries(left) {
+                        ts[k] = v;
+                        ws[k] = W::take(&mut left);
+                        k += 1;
+                    }
                 }
             }
         });
@@ -1493,6 +1453,23 @@ fn each_slot(out: &Adjacency, ids: Option<&[u32]>, uo: u32, mut f: impl FnMut(u3
 impl Graph {
     pub(super) fn n(&self) -> usize {
         self.self_loop.len()
+    }
+
+    /// How many neighbours node `u` has.
+    #[inline(always)]
+    pub(super) fn degree(&self, u: u32) -> usize {
+        match &self.distinct {
+            Some(distinct) => distinct[u as usize] as usize,
+            None => self.offsets[u as usize + 1] - self.offsets[u as usize],
+        }
+    }
+
+    /// The degrees of all nodes, added up: twice the edges.
+    pub(super) fn n_slots(&self) -> usize {
+        match &self.distinct {
+            Some(distinct) => distinct.par_iter().map(|&d| d as usize).sum(),
+            None => self.targets.len(),
+        }
     }
 
     /// The modularity of the partition `comm` (each node its own community
@@ -1704,6 +1681,7 @@ impl Graph {
         let new_offsets: Vec<usize>;
         // An unweighted run's weights, written at their final places.
         let mut counted: Option<Weights> = None;
+        let mut distinct: Option<Vec<u32>> = None;
         let lens_to_offsets = |lens: &[usize]| {
             let mut o = vec![0usize; n + 1];
             for u in 0..n {
@@ -1758,37 +1736,51 @@ impl Graph {
                 .concat();
             new_offsets = lens_to_offsets(&lens);
         } else {
-            // Sort, and count the distinct neighbours, which sizes the weights,
-            // and the longest run of one neighbour, which picks their store.
-            let counts: Vec<(Vec<usize>, usize)> = split_blocks(&mut targets, &offsets, &blocks)
+            // Sort, and count the distinct neighbours, and the entries that their
+            // edges take as one-byte counts.
+            let counts: Vec<(Vec<u32>, Vec<usize>)> = split_blocks(&mut targets, &offsets, &blocks)
                 .into_par_iter()
                 .zip(block_ranges.par_iter())
                 .map(|(ts, &(lo, hi))| {
                     let base = offsets[lo];
-                    let mut longest = 0;
-                    let lens = (lo..hi)
-                        .map(|u| {
-                            let seg = &mut ts[offsets[u] - base..offsets[u + 1] - base];
-                            seg.sort_unstable();
-                            let mut len = 0;
-                            for run in seg.chunk_by(|a, b| a == b) {
-                                longest = longest.max(run.len());
-                                len += 1;
-                            }
-                            len
-                        })
-                        .collect::<Vec<_>>();
-                    (lens, longest)
+                    let (mut each, mut split) =
+                        (Vec::with_capacity(hi - lo), Vec::with_capacity(hi - lo));
+                    for u in lo..hi {
+                        let seg = &mut ts[offsets[u] - base..offsets[u + 1] - base];
+                        seg.sort_unstable();
+                        let (mut neighbors, mut entries) = (0u32, 0usize);
+                        for run in seg.chunk_by(|a, b| a == b) {
+                            neighbors += 1;
+                            entries += <u8 as Weight>::entries(run.len() as f64);
+                        }
+                        each.push(neighbors);
+                        split.push(entries);
+                    }
+                    (each, split)
                 })
                 .collect();
-            let longest = counts.iter().map(|c| c.1).max().unwrap_or(0);
-            lens = counts.into_iter().flat_map(|c| c.0).collect();
+            let neighbors: usize = (counts.iter().flat_map(|c| &c.0))
+                .map(|&d| d as usize)
+                .sum();
+            let entries: usize = counts.iter().flat_map(|c| &c.1).sum();
+            let bytes = few_split(entries, neighbors);
+            lens = match bytes {
+                true => counts.iter().flat_map(|c| &c.1).copied().collect(),
+                false => (counts.iter().flat_map(|c| &c.0))
+                    .map(|&d| d as usize)
+                    .collect(),
+            };
+            if bytes && entries > neighbors {
+                distinct = Some(counts.into_iter().flat_map(|c| c.0).collect());
+            }
             new_offsets = lens_to_offsets(&lens);
             // Each run of equal neighbours becomes one entry whose weight is
             // the run's length: the sum of that many 1.0s, exactly. One byte
-            // holds it unless some run is longer than 255 (#450).
+            // holds it (#450), or for a run longer than 255, several entries do
+            // (URSA-249): two nodes with that many edges between them, as in the
+            // full Bluesky graph, do not make every other weight take eight.
             let (old, new) = ((offsets.as_slice(), new_offsets.as_slice()), &blocks);
-            counted = Some(if longest <= usize::from(u8::MAX) {
+            counted = Some(if bytes {
                 let mut ws = vec![0u8; new_offsets[n]];
                 write_runs(&mut targets, &mut ws, old, new);
                 Weights::Counts(ws)
@@ -1822,6 +1814,7 @@ impl Graph {
         let store = counted.unwrap_or(Weights::Floats(wts));
         let mut graph = Graph::finalize(new_offsets, targets, store, self_loop, false);
         graph.exact = graph.is_exact();
+        graph.distinct = distinct;
         graph
     }
 
@@ -1839,22 +1832,13 @@ impl Graph {
             && self.self_loop.par_iter().all(whole)
     }
 
-    /// Collapse each community into a super-node.
-    ///
-    /// Each community's members are visited in ascending node order, summing edge
-    /// weights into a dense per-community accumulator; its neighbours come out
-    /// sorted by community id. Every float sum therefore runs in a fixed order.
-    /// Communities are independent, so contiguous blocks of them are built in
-    /// parallel, each worker with one scratch accumulator reused across its
-    /// communities.
-    ///
-    /// Memory (#359): this runs while `self` is still held, so it is sized
-    /// exactly rather than grown. A counting pass finds each community's number
-    /// of distinct neighbouring communities (and its self-loop), which gives
-    /// the final offsets; the adjacency is then written straight into its final
-    /// arrays, allocated once at their exact size, with no per-block buffers
-    /// and no concatenation. The counting pass costs a second scan of `self`.
+    /// Collapse each community into a super-node: an [`exact`](Graph::exact)
+    /// graph by half ([`Graph::collapse_half`]), any other by
+    /// [`Graph::collapse`], whose sums run in a fixed order.
     pub(super) fn aggregate(&self, comm: &[u32], c: usize) -> Graph {
+        if self.exact {
+            return self.collapse_half(comm, c, |v| comm[v as usize]).mirrored();
+        }
         self.collapse(comm, c, |v| comm[v as usize])
     }
 
@@ -1903,13 +1887,30 @@ impl Graph {
             k: Vec::new(),
             m2: 0.0,
             exact: true,
+            distinct: None,
         };
-        by_node.collapse(comm, c, |cv| cv)
+        let half = by_node.collapse_half(comm, c, |cv| cv);
+        drop(by_node);
+        half.mirrored()
     }
 
-    /// The aggregation behind [`Graph::aggregate`]: node `u` joins community
-    /// `comm[u]`, and a neighbour `v` counts toward community `label(v)`. The
-    /// aggregated graph always stores `f64` weights.
+    /// The aggregation of a graph whose sums depend on their order: node `u`
+    /// joins community `comm[u]`, and a neighbour `v` counts toward community
+    /// `label(v)`. The aggregated graph stores `f64` weights.
+    ///
+    /// Each community's members are visited in ascending node order, summing edge
+    /// weights into a dense per-community accumulator; its neighbours come out
+    /// sorted by community id. Every float sum therefore runs in a fixed order.
+    /// Communities are independent, so contiguous blocks of them are built in
+    /// parallel, each worker with one scratch accumulator reused across its
+    /// communities.
+    ///
+    /// Memory (#359): this runs while `self` is still held, so it is sized
+    /// exactly rather than grown. A counting pass finds each community's number
+    /// of distinct neighbouring communities (and its self-loop), which gives
+    /// the final offsets; the adjacency is then written straight into its final
+    /// arrays, allocated once at their exact size, with no per-block buffers
+    /// and no concatenation. The counting pass costs a second scan of `self`.
     fn collapse(&self, comm: &[u32], c: usize, label: impl Fn(u32) -> u32 + Sync) -> Graph {
         by_weights!(&self.weights, ws => self.collapse_in(ws, comm, c, label))
     }
@@ -1923,22 +1924,7 @@ impl Graph {
         c: usize,
         label: impl Fn(u32) -> u32 + Sync,
     ) -> Graph {
-        let n = self.n();
-        // Members of each community, ascending, via a counting sort on `comm`.
-        let mut start = vec![0usize; c + 1];
-        for &cu in comm {
-            start[cu as usize + 1] += 1;
-        }
-        for i in 0..c {
-            start[i + 1] += start[i];
-        }
-        let mut members = vec![0u32; n];
-        let mut cursor = start[..c].to_vec();
-        for (u, &cu) in comm.iter().enumerate() {
-            members[cursor[cu as usize]] = u as u32;
-            cursor[cu as usize] += 1;
-        }
-        drop(cursor);
+        let (start, members) = members_of(comm, c);
         // Contiguous community blocks of roughly equal member count; the dense
         // scratch is per worker, not per block. Only the work split depends on
         // this: every community's result is computed on its own.
@@ -2059,8 +2045,295 @@ impl Graph {
             k,
             m2,
             exact,
+            distinct: None,
         }
     }
+
+    /// The aggregation of an [`exact`](Graph::exact) graph, `label` as
+    /// [`Graph::collapse`]'s: each community's edges to those before it only.
+    ///
+    /// Memory (URSA-249): the weights of an exact graph add up to the same
+    /// from either end, so half of the aggregated adjacency says all of it, and
+    /// `self` can go before the other half is written ([`Half::mirrored`]).
+    /// The weights are whole numbers, on a large graph nearly all of them small,
+    /// so they are [`Weights::Counts`] unless splitting the larger ones would
+    /// take many more entries.
+    fn collapse_half(&self, comm: &[u32], c: usize, label: impl Fn(u32) -> u32 + Sync) -> Half {
+        by_weights!(&self.weights, ws => self.collapse_half_in(ws, comm, c, label))
+    }
+
+    fn collapse_half_in<W: Weight>(
+        &self,
+        store: &[W],
+        comm: &[u32],
+        c: usize,
+        label: impl Fn(u32) -> u32 + Sync,
+    ) -> Half {
+        let (start, members) = members_of(comm, c);
+        let bounds = node_blocks(&start, 4 * current_num_threads());
+        let blocks: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+        // The weight from community `cu` into each before it, for those met,
+        // and (returned) its self-loop.
+        let weigh = |into: &mut [f64], met: &mut Vec<u32>, cu: usize| {
+            let mut self_loop = 0.0f64;
+            for &u in &members[start[cu]..start[cu + 1]] {
+                self_loop += self.self_loop[u as usize];
+                let (nbrs, wts) = self.neighbors(store, u);
+                for (&v, &wt) in nbrs.iter().zip(wts) {
+                    let cv = label(v);
+                    match (cv as usize).cmp(&cu) {
+                        std::cmp::Ordering::Less => {
+                            tally(&mut into[cv as usize], met, cv, wt.get())
+                        }
+                        // Seen from both ends.
+                        std::cmp::Ordering::Equal => self_loop += wt.get() / 2.0,
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
+            }
+            self_loop
+        };
+
+        // Pass 1: how many communities before it each has edges to, how many
+        // entries these take as counts, and its self-loop.
+        type Counted = (Vec<(u32, usize)>, Vec<f64>, bool);
+        let counted: Vec<Counted> = blocks
+            .par_iter()
+            .map_init(
+                || (vec![UNMET; c], Vec::<u32>::new()),
+                |(into, met), &(lo, hi)| {
+                    let mut lens = Vec::with_capacity(hi - lo);
+                    let mut loops = Vec::with_capacity(hi - lo);
+                    let mut zero = false;
+                    for cu in lo..hi {
+                        loops.push(weigh(into, met, cu));
+                        let (mut distinct, mut split) = (0u32, 0usize);
+                        for cv in met.drain(..) {
+                            let w = std::mem::replace(&mut into[cv as usize], UNMET);
+                            zero |= w == 0.0;
+                            distinct += 1;
+                            split += <u8 as Weight>::entries(w);
+                        }
+                        lens.push((distinct, split));
+                    }
+                    (lens, loops, zero)
+                },
+            )
+            .collect();
+        let sizes = || counted.iter().flat_map(|(lens, ..)| lens);
+        let distinct: usize = sizes().map(|l| l.0 as usize).sum();
+        let split: usize = sizes().map(|l| l.1).sum();
+        // A count is never 0: local moving takes one for an edge of some weight.
+        let counts = few_split(split, distinct) && !counted.iter().any(|b| b.2);
+        let mut offsets = Vec::with_capacity(c + 1);
+        offsets.push(0usize);
+        for &(distinct, split) in sizes() {
+            let len = if counts { split } else { distinct as usize };
+            offsets.push(offsets.last().unwrap() + len);
+        }
+        let self_loop: Vec<f64> = counted
+            .into_iter()
+            .flat_map(|(_, loops, _)| loops)
+            .collect();
+
+        // Pass 2: the same sums, written sorted by community id.
+        let mut targets = vec![0u32; offsets[c]];
+        let weights = if counts {
+            let mut ws = vec![0u8; offsets[c]];
+            write_half(&mut targets, &mut ws, &offsets, &bounds, &weigh);
+            Weights::Counts(ws)
+        } else {
+            let mut ws = vec![0.0f64; offsets[c]];
+            write_half(&mut targets, &mut ws, &offsets, &bounds, &weigh);
+            Weights::Floats(ws)
+        };
+        Half {
+            offsets,
+            targets,
+            weights,
+            self_loop,
+            split: counts && split > distinct,
+        }
+    }
+}
+
+/// Whether [`Weights::Counts`] that take `entries` entries for `neighbors`
+/// neighbours, the larger weights in several, are worth it over `f64`s.
+fn few_split(entries: usize, neighbors: usize) -> bool {
+    entries <= neighbors + neighbors / 4
+}
+
+/// [`Graph::collapse_half`]'s second pass: each community's weights (`weigh`)
+/// into those before it, sorted by community, at its place under `offsets`.
+/// The blocks of communities (`bounds`) run in parallel.
+fn write_half<W: Weight>(
+    targets: &mut [u32],
+    weights: &mut [W],
+    offsets: &[usize],
+    bounds: &[usize],
+    weigh: &(impl Fn(&mut [f64], &mut Vec<u32>, usize) -> f64 + Sync),
+) {
+    let blocks: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+    split_blocks(targets, offsets, bounds)
+        .into_par_iter()
+        .zip(split_blocks(weights, offsets, bounds))
+        .zip(blocks.par_iter())
+        .for_each_init(
+            || (vec![UNMET; offsets.len() - 1], Vec::<u32>::new()),
+            |(into, met), ((ts, ws), &(lo, hi))| {
+                let mut k = 0;
+                for cu in lo..hi {
+                    weigh(into, met, cu);
+                    met.sort_unstable();
+                    for cv in met.drain(..) {
+                        let mut w = std::mem::replace(&mut into[cv as usize], UNMET);
+                        for _ in 0..W::entries(w) {
+                            ts[k] = cv;
+                            ws[k] = W::take(&mut w);
+                            k += 1;
+                        }
+                    }
+                }
+                debug_assert_eq!(k, ts.len());
+            },
+        );
+}
+
+/// An [`exact`](Graph::exact) aggregated graph with each edge listed at the
+/// later of its ends only: see [`Graph::collapse_half`].
+struct Half {
+    offsets: Vec<usize>,
+    /// Each node's neighbours before it, ascending.
+    targets: Vec<u32>,
+    weights: Weights,
+    self_loop: Vec<f64>,
+    /// Whether some neighbour takes several entries ([`Graph::distinct`]).
+    split: bool,
+}
+
+impl Half {
+    /// The whole graph: each edge at both of its ends.
+    fn mirrored(self) -> Graph {
+        let Half {
+            offsets,
+            targets,
+            weights,
+            self_loop,
+            split,
+        } = self;
+        let (offsets, targets, weights) = match weights {
+            Weights::Counts(ws) => {
+                let (offsets, targets, ws) = mirror(offsets, targets, ws);
+                (offsets, targets, Weights::Counts(ws))
+            }
+            Weights::Floats(ws) => {
+                let (offsets, targets, ws) = mirror(offsets, targets, ws);
+                (offsets, targets, Weights::Floats(ws))
+            }
+        };
+        let mut graph = Graph::finalize(offsets, targets, weights, self_loop, true);
+        graph.distinct = split.then(|| {
+            (0..graph.n())
+                .into_par_iter()
+                .map(|u| {
+                    let own = &graph.targets[graph.offsets[u]..graph.offsets[u + 1]];
+                    own.chunk_by(|a, b| a == b).count() as u32
+                })
+                .collect()
+        });
+        graph
+    }
+}
+
+/// The adjacency that lists each edge at both ends, from `(offsets, targets,
+/// weights)` that lists it at the later one: sorted segments, as those given.
+///
+/// A segment is the one given, all of it before the node, and then the nodes
+/// after it that list it, which come in order when these are taken in order.
+/// Contiguous blocks of nodes are filled in parallel, each reading the part of
+/// every later segment that falls in it.
+fn mirror<W: Weight + Default>(
+    offsets: Vec<usize>,
+    targets: Vec<u32>,
+    weights: Vec<W>,
+) -> (Vec<usize>, Vec<u32>, Vec<W>) {
+    let n = offsets.len() - 1;
+    let threads = current_num_threads().max(1);
+    // How often each node is listed, counted over blocks of segments.
+    let parts = node_blocks(&offsets, threads);
+    let parts: Vec<(usize, usize)> = parts.windows(2).map(|w| (w[0], w[1])).collect();
+    let hists: Vec<Vec<u32>> = parts
+        .par_iter()
+        .map(|&(lo, hi)| {
+            let mut listed = vec![0u32; n];
+            for &v in &targets[offsets[lo]..offsets[hi]] {
+                listed[v as usize] += 1;
+            }
+            listed
+        })
+        .collect();
+    let mut whole = vec![0usize; n + 1];
+    for v in 0..n {
+        let listed: usize = hists.iter().map(|h| h[v] as usize).sum();
+        whole[v + 1] = whole[v] + (offsets[v + 1] - offsets[v]) + listed;
+    }
+    drop(hists);
+
+    let mut ts = vec![0u32; whole[n]];
+    let mut ws = vec![W::default(); whole[n]];
+    let bounds = node_blocks(&whole, threads);
+    let blocks: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+    split_blocks(&mut ts, &whole, &bounds)
+        .into_par_iter()
+        .zip(split_blocks(&mut ws, &whole, &bounds))
+        .zip(blocks.par_iter())
+        .for_each(|((ts, ws), &(lo, hi))| {
+            let base = whole[lo];
+            let mut next: Vec<usize> = Vec::with_capacity(hi - lo);
+            for u in lo..hi {
+                let (from, to) = (offsets[u]..offsets[u + 1], whole[u] - base);
+                next.push(to + from.len());
+                ts[to..to + from.len()].copy_from_slice(&targets[from.clone()]);
+                ws[to..to + from.len()].copy_from_slice(&weights[from]);
+            }
+            for u in lo + 1..n {
+                let own = &targets[offsets[u]..offsets[u + 1]];
+                if own.last().is_none_or(|&v| (v as usize) < lo) {
+                    continue;
+                }
+                let first = own.partition_point(|&v| (v as usize) < lo);
+                for (i, &v) in own.iter().enumerate().skip(first) {
+                    if v as usize >= hi {
+                        break;
+                    }
+                    let at = &mut next[v as usize - lo];
+                    ts[*at] = u as u32;
+                    ws[*at] = weights[offsets[u] + i];
+                    *at += 1;
+                }
+            }
+        });
+    (whole, ts, ws)
+}
+
+/// The members of each of the communities `comm` (`0..c`), ascending: community
+/// `cu` has `members[start[cu]..start[cu + 1]]` of the `(start, members)`
+/// returned. A counting sort.
+fn members_of(comm: &[u32], c: usize) -> (Vec<usize>, Vec<u32>) {
+    let mut start = vec![0usize; c + 1];
+    for &cu in comm {
+        start[cu as usize + 1] += 1;
+    }
+    for i in 0..c {
+        start[i + 1] += start[i];
+    }
+    let mut members = vec![0u32; comm.len()];
+    let mut cursor = start[..c].to_vec();
+    for (u, &cu) in comm.iter().enumerate() {
+        members[cursor[cu as usize]] = u as u32;
+        cursor[cu as usize] += 1;
+    }
+    (start, members)
 }
 
 /// Relabel community ids (each `< comm.len()`) to a contiguous `0..k` by first
@@ -2082,6 +2355,10 @@ pub(super) fn renumber(comm: &[u32]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
+    use super::super::leiden::{leiden, LeidenObjective};
+
     use super::*;
 
     /// The compact run (#326) gives the full run's labels, values and order:
@@ -2310,18 +2587,367 @@ mod tests {
         (Topology::build(n as usize, src, dst), w)
     }
 
-    /// Every array of a graph, floats as bits.
+    /// Every array of a graph, floats as bits, and a neighbour listed in several
+    /// entries ([`Graph::distinct`]) as one: the graph, however it is stored.
     type Bits = (Vec<usize>, Vec<u32>, Vec<u64>, Vec<u64>, Vec<u64>, u64);
     fn graph_bits(g: &Graph) -> Bits {
         let b = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let weights = g.weight_values();
+        let (mut offsets, mut targets, mut sums) = (vec![0], Vec::new(), Vec::<f64>::new());
+        for u in 0..g.n() {
+            let first = targets.len();
+            let own = g.offsets[u]..g.offsets[u + 1];
+            for (&v, &w) in g.targets[own.clone()].iter().zip(&weights[own]) {
+                if targets.len() > first && targets.last() == Some(&v) {
+                    assert!(g.distinct.is_some(), "a neighbour listed twice");
+                    *sums.last_mut().unwrap() += w;
+                } else {
+                    targets.push(v);
+                    sums.push(w);
+                }
+            }
+            assert_eq!(g.degree(u as u32), targets.len() - first);
+            offsets.push(targets.len());
+        }
+        assert_eq!(g.n_slots(), targets.len());
         (
-            g.offsets.clone(),
-            g.targets.clone(),
-            b(&g.weight_values()),
+            offsets,
+            targets,
+            b(&sums),
             b(&g.self_loop),
             b(&g.k),
             g.m2.to_bits(),
         )
+    }
+
+    /// Aggregating an exact graph by half (URSA-249) gives the graph the plain
+    /// aggregation does, whether its weights fit one-byte counts, take several,
+    /// or stay `f64`s, and the next level's run is the same on either.
+    #[test]
+    fn aggregating_by_half_is_exact() {
+        let n = 3000u32;
+        let (src, dst, w) = random_edges(n, 60_000);
+        let m = src.len();
+        let t = Topology::build(n as usize, src, dst);
+        let small: Vec<f64> = w.iter().map(|x| 1.0 + x.floor() % 3.0).collect();
+        let zeros: Vec<f64> = (0..m).map(|e| (e % 3) as f64).collect();
+        let some_large: Vec<f64> = (0..m)
+            .map(|e| if e % 50 == 0 { 700.0 } else { 1.0 })
+            .collect();
+        let large: Vec<f64> = (0..m).map(|e| 1e6 + e as f64).collect();
+        let (mut one_each, mut several, mut floats) = (0, 0, 0);
+        for weights in [
+            None,
+            Some(&small),
+            Some(&zeros),
+            Some(&some_large),
+            Some(&large),
+        ] {
+            let build = || Graph::from_topology(&t, weights.map(|w| &w[..]), None, None);
+            let mut next = stream(7);
+            let partitions: [Vec<u32>; 5] = [
+                (0..n).collect(),
+                (0..n).map(|u| u / 2).collect(),
+                renumber(&(0..n).map(|_| next() as u32 % 900).collect::<Vec<_>>()),
+                (0..n).map(|u| u % 7).collect(),
+                vec![0; n as usize],
+            ];
+            for comm in partitions {
+                let c = *comm.iter().max().unwrap() as usize + 1;
+                let want = build().collapse(&comm, c, |v| comm[v as usize]);
+                assert!(want.exact);
+                for got in [
+                    build().aggregate(&comm, c),
+                    build().aggregate_owned(&comm, c),
+                ] {
+                    assert!(got.exact);
+                    assert!(graph_bits(&got) == graph_bits(&want));
+                    match (&got.weights, &got.distinct) {
+                        (Weights::Counts(_), None) => one_each += 1,
+                        (Weights::Counts(_), Some(_)) => several += 1,
+                        (Weights::Floats(_), _) => floats += 1,
+                    }
+                    let run = |g| one_level_counted(g, 1.0, 5, None, PACE);
+                    assert_eq!(run(&got), run(&want));
+                    let run = |g| one_level_parallel(g, 1.0, 5, None, PACE);
+                    assert_eq!(run(&got), run(&want));
+                    assert_eq!(
+                        level_from(&got, 1.0, 5, (0..c as u32).collect()),
+                        level_from(&want, 1.0, 5, (0..c as u32).collect())
+                    );
+                }
+            }
+        }
+        assert!(one_each > 0 && several > 0 && floats > 0);
+    }
+
+    /// Local moving as it was before it looked ahead (URSA-249): the nodes one
+    /// by one.
+    fn one_by_one<W: Weight>(
+        graph: &Graph,
+        ws: &[W],
+        resolution: f64,
+        seed: u64,
+        level: Option<&Linked>,
+        pace: Pace,
+    ) -> (Vec<u32>, Moving) {
+        let n = graph.n();
+        let n_full = level.map_or(n, Linked::n);
+        let mut moves = 0usize;
+        let mut comm: Vec<u32> = (0..n as u32).collect();
+        let mut tot: Vec<f64> = graph.k.clone(); // Σ weighted-degree of each community
+                                                 // The visit order, and with `level`, the isolated visits before each of its
+                                                 // nodes and after the last.
+        let (order, gaps, tail) = match level {
+            None => (shuffled_order(n, seed), Vec::new(), 0),
+            Some(l) => l.compact_order(&shuffled_order(n_full, seed)),
+        };
+        let first_visits = order.len();
+        let mut visits = 0usize;
+        let mut visits_done = 0usize;
+        let mut queue: VecDeque<u32> = order.into();
+        let mut queued = vec![true; n];
+        // Weight from the current node into each neighbouring community, dense over
+        // community ids (`< n`), plus the communities touched for this node. Summed in
+        // adjacency order, exactly as a map entry would be, and reset after each node.
+        let mut weight_to = vec![0.0f64; n];
+        let mut seen = vec![false; n];
+        let mut touched: Vec<u32> = Vec::new();
+        // The touched communities a move to could beat staying, with their gains.
+        let mut better: Vec<(u32, f64)> = Vec::new();
+
+        // Work is counted in adjacency slots visited (plus one per node visit), so a
+        // sweep is `n + 2m` slots whatever the order in which nodes are visited.
+        let sweep = pace.sweep.unwrap_or(n_full + graph.n_slots()).max(1);
+        let budget = sweep.saturating_mul(pace.max_sweeps);
+        let (mut work, mut next_check) = (0usize, sweep);
+        // Raw gain (in `best_gain - stay` units) accumulated since the last check;
+        // `· 2 / m2` converts it to a modularity difference.
+        let mut gain = 0.0f64;
+
+        'visits: while let Some(u) = queue.pop_front() {
+            // The isolated nodes the full level visits just before this one: each
+            // adds one to `work`, and the check below runs after each, so each
+            // check falls on the first of them to reach `next_check`.
+            if level.is_some() {
+                let run = match visits.cmp(&first_visits) {
+                    std::cmp::Ordering::Less => gaps[visits] as usize,
+                    std::cmp::Ordering::Equal => tail as usize,
+                    std::cmp::Ordering::Greater => 0,
+                };
+                visits += 1;
+                let end = work + run;
+                while end >= next_check {
+                    // The visit that brings `work` to `next_check` runs the check.
+                    let at = next_check;
+                    if gain * 2.0 / graph.m2 < pace.threshold || at >= budget {
+                        break 'visits;
+                    }
+                    gain = 0.0;
+                    next_check = at + sweep;
+                }
+                work = end;
+            }
+            queued[u as usize] = false;
+            visits_done += 1;
+            // The visit order is random, so each visit starts with cache misses:
+            // ask for the next node's adjacency, and for the one after it its
+            // place in the adjacency, community and degree (#268).
+            if let Some(&next) = queue.get(1) {
+                prefetch(&graph.offsets, next as usize);
+                prefetch(&comm, next as usize);
+                prefetch(&graph.k, next as usize);
+            }
+            if let Some(&next) = queue.front() {
+                let s = graph.offsets[next as usize];
+                if s < graph.targets.len() {
+                    prefetch(&graph.targets, s);
+                    prefetch(ws, s);
+                }
+            }
+            let ci = comm[u as usize];
+            let ku = graph.k[u as usize];
+            let (nbrs, wts) = graph.neighbors(ws, u);
+            work += graph.degree(u) + 1;
+
+            // Weight from u into each neighbouring community. Each slot reads a
+            // neighbour's community, then that community's entries, all at
+            // random: ask for the community `PREFETCH` slots ahead, for its
+            // entries half as far ahead (by then the community has arrived), and
+            // for the total of each community met, which the scan below reads.
+            for (i, (&v, &w)) in nbrs.iter().zip(wts).enumerate() {
+                if let Some(&ahead) = nbrs.get(i + PREFETCH) {
+                    prefetch(&comm, ahead as usize);
+                }
+                if let Some(&ahead) = nbrs.get(i + PREFETCH / 2) {
+                    let c = comm[ahead as usize] as usize;
+                    prefetch(&weight_to, c);
+                    prefetch(&seen, c);
+                }
+                let c = comm[v as usize];
+                if !std::mem::replace(&mut seen[c as usize], true) {
+                    touched.push(c);
+                    prefetch(&tot, c as usize);
+                }
+                weight_to[c as usize] += w.get();
+            }
+
+            // Tentatively remove u from its community.
+            tot[ci as usize] -= ku;
+
+            // Gain of staying in ci (the baseline every move must strictly beat).
+            let stay = weight_to[ci as usize] - resolution * tot[ci as usize] * ku / graph.m2;
+            // Neighbour communities are scanned in ascending-id order, never in
+            // the order they were met: with the epsilon, "tie" is non-transitive,
+            // so scan order could change the partition. Ascending order with a
+            // strict improvement (> best + eps) keeps the smallest id on a tie
+            // (it's seen first) without letting chained near-ties drag the anchor.
+            //
+            // The best gain so far never drops below `stay`, so a community whose
+            // gain is not above `stay + eps` can never be taken, wherever it falls
+            // in the scan, and leaves the scan's state as it was. So only the
+            // others (usually none, or one or two) are kept, sorted and scanned:
+            // the same comparisons on the same values, in the same order, give
+            // the same choice as scanning every touched community (#268).
+            let bar = stay + 1e-12;
+            for &c in &touched {
+                let w_in = std::mem::take(&mut weight_to[c as usize]);
+                seen[c as usize] = false;
+                if c == ci {
+                    continue;
+                }
+                let gain = w_in - resolution * tot[c as usize] * ku / graph.m2;
+                if gain > bar {
+                    better.push((c, gain));
+                }
+            }
+            touched.clear();
+            if better.len() > 1 {
+                better.sort_unstable_by_key(|&(c, _)| c);
+            }
+            let mut best_c = ci;
+            let mut best_gain = stay;
+            for &(c, gain) in &better {
+                if gain > best_gain + 1e-12 {
+                    best_gain = gain;
+                    best_c = c;
+                }
+            }
+            better.clear();
+
+            // Commit (re-insert into the chosen community).
+            tot[best_c as usize] += ku;
+            comm[u as usize] = best_c;
+            if best_c != ci {
+                gain += best_gain - stay;
+                moves += 1;
+                for &v in nbrs {
+                    if !queued[v as usize] && comm[v as usize] != best_c {
+                        queued[v as usize] = true;
+                        queue.push_back(v);
+                    }
+                }
+            }
+
+            if work >= next_check {
+                if gain * 2.0 / graph.m2 < pace.threshold || work >= budget {
+                    break;
+                }
+                gain = 0.0;
+                next_check = work + sweep;
+            }
+        }
+        // The scratch goes before renumbering allocates its own map.
+        drop((tot, queue, queued, weight_to, seen));
+        let moving = Moving {
+            visits: visits_done,
+            moves,
+            work,
+            sweep,
+        };
+        (renumber(&comm), moving)
+    }
+
+    /// Local moving that looks ahead makes the moves, and the counts, of
+    /// visiting the nodes one by one, however the work is cut, with isolated
+    /// nodes or without, stopped by any pace, whatever the weights.
+    #[test]
+    fn looking_ahead_changes_nothing() {
+        let (mut stopped, mut moves) = (0, 0);
+        for case in 0..10u64 {
+            let mut next = stream(case + 50);
+            let n = 30 + (next() % 500) as u32;
+            let m = n as usize * (1 + next() as usize % 20);
+            // Half of the edges at a few hubs, the others near one another;
+            // the last third of the nodes has none.
+            let linked = n * 2 / 3;
+            let (src, dst): (Vec<u32>, Vec<u32>) = (0..m)
+                .map(|_| {
+                    let u = next() as u32 % if next().is_multiple_of(2) { 5 } else { linked };
+                    let v = match next() % 4 {
+                        0 => next() as u32 % linked,
+                        _ => (u / 12 * 12 + next() as u32 % 12) % linked,
+                    };
+                    (u * 3 % n, v * 3 % n)
+                })
+                .unzip();
+            let t = Topology::build(n as usize, src, dst);
+            let whole: Vec<f64> = (0..m).map(|_| (1 + next() % 4) as f64).collect();
+            let zeros: Vec<f64> = (0..m)
+                .map(|_| (next() % 8).saturating_sub(5) as f64)
+                .collect();
+            let rough: Vec<f64> = whole.iter().map(|w| w.sqrt() / 3.0).collect();
+            for weights in [None, Some(&whole), Some(&zeros), Some(&rough)] {
+                let weights = weights.map(|w| &w[..]);
+                let linked = Linked::of(&t, None);
+                for level in [None, Some(&linked)] {
+                    let g = Graph::from_topology(&t, weights, None, level);
+                    let n_full = level.map_or(g.n(), Linked::n);
+                    let paces = [
+                        PACE,
+                        Pace {
+                            sweep: Some(3),
+                            threshold: 0.0,
+                            ..PACE
+                        },
+                        Pace {
+                            sweep: Some(n_full / 5),
+                            max_sweeps: 6,
+                            ..PACE
+                        },
+                        Pace {
+                            sweep: Some(n_full * 2),
+                            threshold: 1e-2,
+                            ..PACE
+                        },
+                    ];
+                    for (pace, resolution) in paces.into_iter().zip([4.0, 0.2, 2.5, 12.0]) {
+                        by_weights!(&g.weights, ws => {
+                            let one = one_by_one(&g, ws, resolution, case, level, pace);
+                            moves += one.1.moves;
+                            stopped += usize::from(one.1.work > 0 && one.1.visits < g.n());
+                            for (slots, nodes) in [(1, 1), (40, 1000), (1 << 20, 7), (1 << 20, 1 << 20)] {
+                                for from in [0, 60, usize::MAX] {
+                                    let share = Share { slots, nodes, from };
+                                    let got = one_level_in(&g, ws, resolution, case, level, pace, share);
+                                    assert_eq!(got.0, one.0);
+                                    assert_eq!(
+                                        (got.1.visits, got.1.moves),
+                                        (one.1.visits, one.1.moves)
+                                    );
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        assert!(moves > 1000 && stopped > 10, "{moves} {stopped}");
+    }
+
+    /// A seeded stream of numbers.
+    fn stream(mut state: u64) -> impl FnMut() -> u64 {
+        move || super::super::linked::testing::next(&mut state) >> 1
     }
 
     /// The consuming aggregation (#359) collapses each node's segment in place
@@ -2364,9 +2990,10 @@ mod tests {
         }
     }
 
-    /// An unweighted level 0 stores its parallel-edge counts in one byte, and
-    /// falls back to `f64`s when a count passes 255 (#450); either way the
-    /// run is the one unit weights give.
+    /// An unweighted level 0 stores its parallel-edge counts in one byte (#450),
+    /// those past 255 in several entries (URSA-249), and falls back to `f64`s
+    /// when that takes many; each way the graph and the run are the ones unit
+    /// weights give.
     #[test]
     fn unweighted_counts_take_one_byte() {
         let is_counts = |t: &Topology| {
@@ -2385,11 +3012,34 @@ mod tests {
             }
             Topology::build(40, src, dst)
         };
-        for (extra, counts) in [(254, true), (255, false), (600, false)] {
+        for (extra, counts, split) in [
+            (254, true, false),
+            (255, true, true),
+            (509, true, true),
+            (600, true, true),
+            (9_000, false, false),
+        ] {
             let t = ring(extra);
             assert_eq!(is_counts(&t), counts, "{extra} parallel edges");
             let ones = vec![1.0; t.n_edges()];
+            let g = Graph::from_topology(&t, None, None, None);
+            assert_eq!(g.distinct.is_some(), split, "{extra} parallel edges");
+            let floats = Graph::from_topology(&t, Some(&ones), None, None);
+            assert!(graph_bits(&g) == graph_bits(&floats));
+            let run = |g| one_level_counted(g, 1.0, 5, None, PACE);
+            assert_eq!(run(&g), run(&floats));
             for parallel in [false, true] {
+                assert_eq!(
+                    leiden(&t, None, None, LeidenObjective::Modularity, 1.0, Some(3)),
+                    leiden(
+                        &t,
+                        Some(&ones),
+                        None,
+                        LeidenObjective::Modularity,
+                        1.0,
+                        Some(3)
+                    )
+                );
                 assert_eq!(
                     louvain(&t, None, 1.0, Some(3), parallel),
                     louvain_weighted(&t, &ones, None, 1.0, Some(3), parallel)
@@ -2428,10 +3078,14 @@ mod tests {
         ];
         for comm in partitions {
             let c = *comm.iter().max().unwrap() as usize + 1;
-            let want = build().aggregate(&comm, c);
-            let got = build().aggregate_owned(&comm, c);
-            assert!(matches!(got.weights, Weights::Floats(_)));
-            assert!(graph_bits(&got) == graph_bits(&want));
+            let want = build().collapse(&comm, c, |v| comm[v as usize]);
+            assert!(matches!(want.weights, Weights::Floats(_)));
+            for got in [
+                build().aggregate(&comm, c),
+                build().aggregate_owned(&comm, c),
+            ] {
+                assert!(graph_bits(&got) == graph_bits(&want));
+            }
         }
         let ones = vec![1.0; t.n_edges()];
         for parallel in [false, true] {
@@ -2873,5 +3527,60 @@ mod tests {
         let top = Some(u32::MAX);
         assert_eq!(keep(&[0, 1, 2], &[Some(0), top, None]), [0, u32::MAX, 1]);
         assert_eq!(keep(&[], &[]), Vec::<u32>::new());
+    }
+
+    /// Numbers found by table and by sorting (URSA-249) are those of the hash
+    /// maps before, small or far apart.
+    #[test]
+    fn numbers_by_table_are_those_by_map() {
+        for case in 0..10u64 {
+            let mut next = stream(case);
+            let n = next() as usize % 300;
+            let (spread, kinds) = ([1, 1000, 90_000_000][case as usize % 3], 1 + next() % 40);
+            let given: Vec<Option<u32>> = (0..n)
+                .map(|_| (!next().is_multiple_of(9)).then(|| (next() % kinds * spread) as u32))
+                .collect();
+            let mut number: HashMap<u32, u32> = HashMap::new();
+            let mut fresh = 0;
+            let want: Vec<u32> = (given.iter())
+                .map(|c| {
+                    let new = fresh;
+                    let c = c.map_or(new, |c| *number.entry(c).or_insert(new));
+                    fresh += u32::from(c == new);
+                    c
+                })
+                .collect();
+            assert_eq!(start_of(given.iter().copied()), want);
+
+            let labels = renumber(&(0..n).map(|_| next() as u32 % n as u32).collect::<Vec<_>>());
+            let mut kept = labels.clone();
+            keep_community_numbers(&mut kept, &given);
+            // The pairs by hand: most shared nodes, then community, then number.
+            let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
+            for (&c, i) in labels.iter().zip(&given) {
+                if let Some(i) = *i {
+                    *shared.entry((c, i)).or_default() += 1;
+                }
+            }
+            let mut pairs: Vec<_> = shared
+                .iter()
+                .map(|(&(c, i), &k)| (Reverse(k), c, i))
+                .collect();
+            pairs.sort_unstable();
+            let mut name: HashMap<u32, u32> = HashMap::new();
+            let mut taken = HashSet::new();
+            for (_, c, i) in pairs {
+                if !name.contains_key(&c) && taken.insert(i) {
+                    name.insert(c, i);
+                }
+            }
+            let used: HashSet<u32> = given.iter().flatten().copied().collect();
+            let mut free = used.iter().max().map_or(0, |&m| m + 1)..;
+            for c in 0..labels.iter().max().map_or(0, |&c| c + 1) {
+                name.entry(c).or_insert_with(|| free.next().unwrap());
+            }
+            let want: Vec<u32> = labels.iter().map(|c| name[c]).collect();
+            assert_eq!(kept, want);
+        }
     }
 }

@@ -500,7 +500,7 @@ fn read_functions() {
     let csv = |sql: String| ok(ursa(&["--format", "csv", "-c", &sql]));
     assert_eq!(
         csv(format!(
-            "SELECT sum(column_2) AS s FROM read_csv('{root}/edges.txt', header => false, \
+            "SELECT sum(column1) AS s FROM read_csv('{root}/edges.txt', header => false, \
              delim => '|')"
         )),
         "s\n3\n"
@@ -553,7 +553,8 @@ fn read_functions() {
     assert_eq!(
         headline(e.clone()),
         "Error: read_csv() has no option 'qoute'; did you mean 'quote'? (it takes header, \
-         delim, sep, delimiter, quote, types, dtypes, column_types, columns, compression, \
+         delim, sep, delimiter, quote, types, dtypes, column_types, columns, names, nullstr, \
+         all_varchar, skip, compression, \
          hive_partitioning)\n"
     );
     // The option is marked (URSA-24).

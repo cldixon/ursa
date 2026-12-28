@@ -33,9 +33,9 @@ CREATE VIEW cargo AS SELECT * FROM seg_all WHERE freight > 0;
 -- Alaskan strips and seaplane bases, mostly) get an id from 100,000,000 up, in
 -- code order, and NULL coordinates.
 CREATE VIEW openflights AS
-  SELECT CAST(column_1 AS BIGINT) AS id, CAST(column_5 AS VARCHAR) AS iata,
-         CAST(column_2 AS VARCHAR) AS name, CAST(column_4 AS VARCHAR) AS country,
-         CAST(column_7 AS DOUBLE) AS lat, CAST(column_8 AS DOUBLE) AS lon
+  SELECT CAST(column0 AS BIGINT) AS id, CAST(column4 AS VARCHAR) AS iata,
+         CAST(column1 AS VARCHAR) AS name, CAST(column3 AS VARCHAR) AS country,
+         CAST(column6 AS DOUBLE) AS lat, CAST(column7 AS DOUBLE) AS lon
   FROM read_csv('{airports}', header => false);
 
 CREATE VIEW ends AS

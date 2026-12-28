@@ -393,8 +393,6 @@ today. Each has an issue:
   a condition on a quantified edge isn't supported yet (URSA-34).
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
-- **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
-  headerless columns `column_1` where DuckDB has `column0` (URSA-133).
 
 Found here and fixed since in 0.16.0-dev: what-if sweeps, a graph function
 in a `LATERAL` join running once per airport, with `exclude =>` on the

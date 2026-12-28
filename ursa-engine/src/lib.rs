@@ -41,6 +41,7 @@ pub mod serial;
 pub mod session_cache;
 pub mod session_files;
 pub mod shared_cte;
+mod skipped_lines;
 pub mod stores;
 
 pub use blocking::{run_blocking, BlockingError};

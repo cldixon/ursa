@@ -72,13 +72,13 @@ def quoted(path: Path | str) -> str:
 
 
 def lines_of(path: Path) -> str:
-    """A text file as a table of whole lines, ``column_1``. ``read_csv`` cannot
+    """A text file as a table of whole lines, ``column0``. ``read_csv`` cannot
     skip comment lines, whose number of fields differs, so no field is split."""
     zipped = ", compression => 'gzip'" if path.suffix == ".gz" else ""
     return f"read_csv({quoted(path)}, header => false, delim => '\x01', quote => '\x02'{zipped})"
 
 
-def part(n: int, type_: str = "BIGINT", line: str = "column_1") -> str:
+def part(n: int, type_: str = "BIGINT", line: str = "column0") -> str:
     """Field ``n`` of a line separated by single tabs or spaces. The inner cast is
     for a vertex file, whose lines ``read_csv`` takes for numbers."""
     return f"CAST(split_part(replace(CAST({line} AS VARCHAR), '\t', ' '), ' ', {n}) AS {type_})"
@@ -114,7 +114,7 @@ def head(path: Path, comment: str) -> list[str]:
 def snap(path: Path, spec: dict) -> Source:
     src = Source(
         f"SELECT {part(1)} AS src, {part(2)} AS dst, CAST(1 AS DOUBLE) AS weight"
-        f" FROM {lines_of(path)} WHERE column_1 NOT LIKE '#%'",
+        f" FROM {lines_of(path)} WHERE column0 NOT LIKE '#%'",
         directed=spec["directed"],
         distinct=spec.get("distinct", False),
     )
@@ -136,12 +136,12 @@ def dimacs(arcs: Path, coords: Path | None) -> Source:
         sys.exit(f"prep.py: {arcs} has no 'p sp <nodes> <arcs>' line")
     return Source(
         f"SELECT {part(2)} AS src, {part(3)} AS dst, {part(4, 'DOUBLE')} AS weight"
-        f" FROM {lines_of(arcs)} WHERE column_1 LIKE 'a %'",
+        f" FROM {lines_of(arcs)} WHERE column0 LIKE 'a %'",
         nodes=f"SELECT value AS id FROM generate_series(1, {size[0]})",
         coords=None
         if coords is None
         else f"SELECT {part(2)} AS id, {part(3)} / 1e6 AS lon, {part(4)} / 1e6 AS lat"
-        f" FROM {lines_of(coords)} WHERE column_1 LIKE 'v %'",
+        f" FROM {lines_of(coords)} WHERE column0 LIKE 'v %'",
         weighted=True,
         counts=[("edges", "its 'p' line", size[1])],
     )
