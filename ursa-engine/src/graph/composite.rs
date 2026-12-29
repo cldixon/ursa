@@ -237,10 +237,65 @@ pub const ENCODE: &str = "__ursa_key";
 /// The name of the function [`decode`] calls.
 pub const DECODE: &str = "__ursa_key_struct";
 
-/// Register both functions in `ctx`, for the SQL Ursa writes itself.
+/// The name of [`UnionKeys`]: the keys of a list of nodes that a search over
+/// several vertex tables names by table and key, as `'0:7'`.
+pub const UNION_KEYS: &str = "__ursa_union_keys";
+
+/// Register the functions in `ctx`, for the SQL Ursa writes itself.
 pub(crate) fn register(ctx: &datafusion::prelude::SessionContext) {
     ctx.register_udf(encode_udf().as_ref().clone());
     ctx.register_udf(decode_udf().as_ref().clone());
+    ctx.register_udf(ScalarUDF::new_from_impl(UnionKeys::new()));
+}
+
+/// `__ursa_union_keys(list)`: each text of the list without what is before
+/// its first `:`, the number of its vertex table.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct UnionKeys {
+    signature: Signature,
+}
+
+impl UnionKeys {
+    fn new() -> Self {
+        Self {
+            signature: Signature::any(1, Volatility::Immutable),
+        }
+    }
+
+    fn list() -> DataType {
+        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true)))
+    }
+}
+
+impl ScalarUDFImpl for UnionKeys {
+    fn name(&self) -> &str {
+        UNION_KEYS
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(Self::list())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let arrays = ColumnarValue::values_to_arrays(&args.args)?;
+        let list = cast(&arrays[0], &Self::list())?;
+        let list = list.as_list::<i32>();
+        let values = list.values().as_string::<i32>();
+        let mut keys = StringBuilder::with_capacity(values.len(), values.len() * 8);
+        for value in values {
+            keys.append_option(value.map(|v| v.split_once(':').map_or(v, |(_, key)| key)));
+        }
+        Ok(ColumnarValue::Array(Arc::new(ListArray::try_new(
+            Arc::new(Field::new_list_field(DataType::Utf8, true)),
+            list.offsets().clone(),
+            Arc::new(keys.finish()),
+            list.nulls().cloned(),
+        )?)))
+    }
 }
 
 /// The SQL of a NULL struct of `fields`, [`DECODE`]'s second argument:

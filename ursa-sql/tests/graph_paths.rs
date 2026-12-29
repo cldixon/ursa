@@ -1285,15 +1285,29 @@ async fn a_repeated_edge_over_several_edge_tables() {
     let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 0)\
                -[e WHERE e.createdate IN (10, 14) OR e.schoolid = 1]->{1,3}(b) COLUMNS (b.name, b.id)) ORDER BY 1, 2";
     assert_eq!(rows(&ctx, sql).await, ["Gabor|2", "Tavneet|1", "UVA|1"]);
+    // The path's nodes are their keys, of whichever tables: person 0, then
+    // person 2 or 3, then school 1.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 0)-[e]->{1,2}(b:school WHERE b.name = 'UVA') \
+               COLUMNS (vertices(p) AS v, path_length(p) AS n)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["[0, 2, 1]|2", "[0, 3, 1]|2"]);
+    // They are of the keys' type, and are read in the pattern's condition.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)-[:studyat]-{2,2}(b:person) \
+               WHERE vertices(p)[3] <> 4 COLUMNS (vertices(p)[3] + 10 AS v, b.name)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["12|Gabor", "13|Peter"]);
     // What reads the path's own nodes and edges is refused for now.
     let knows = |rest: &str| {
         format!("SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[e{rest})")
     };
     for (sql, expected) in [
         (
-            knows("]->{1,2}(b) COLUMNS (vertices(p))"),
-            "in GRAPH_TABLE: vertices(p) is not available yet for a repeated edge over several edge tables \
-             (know, studyat); path_length() is, and so are the nodes at its two ends",
+            knows("]->{1,2}(b) COLUMNS (edges(p))"),
+            "in GRAPH_TABLE: edges(p) is not available yet for a repeated edge over several edge tables \
+             (know, studyat); path_length() and vertices() are, and so are the nodes at its two ends",
+        ),
+        (
+            knows("]->{1,2}(b) ONE ROW PER VERTEX (v) COLUMNS (v.name)"),
+            "in GRAPH_TABLE: ONE ROW PER is not available yet for a repeated edge over several edge tables \
+             (know, studyat); vertices() gives its path's nodes",
         ),
         (
             knows("]->{1,2}(b) COLUMNS (sum(e.createdate))"),
