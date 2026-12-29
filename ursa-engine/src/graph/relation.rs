@@ -4781,7 +4781,7 @@ impl GraphFunctions {
         &self,
         mut pattern: super::pattern::Pattern,
         graph: Arc<PropertyGraph>,
-        context: &dyn RelationPlannerContext,
+        context: &mut dyn RelationPlannerContext,
     ) -> Result<(super::pattern::Pattern, Arc<PropertyGraph>, Unions)> {
         use super::pattern::{Element, Mode, PathPattern, Selector, Spec, ANY_LABEL, PATH_ELEMENT};
         use datafusion::logical_expr::{binary_expr, lit, Operator};
@@ -4883,7 +4883,13 @@ impl GraphFunctions {
         // tables of each.
         let mut edges: BTreeMap<String, String> = BTreeMap::new();
         let mut union_paths: BTreeMap<String, String> = BTreeMap::new();
-        let mut made: BTreeMap<Vec<String>, (String, String, Vec<VertexTable>)> = BTreeMap::new();
+        // A union made: its nodes' table, its edges' label, its vertex
+        // tables and their keys' type.
+        type Made = (String, String, Vec<VertexTable>, Option<String>);
+        let mut made: BTreeMap<Vec<String>, Made> = BTreeMap::new();
+        // The type the keys of a union path's nodes are cast to, if its
+        // vertex tables' keys are of one type.
+        let mut key_types: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut unnamed = 0;
         let mut paths = Vec::new();
         for path in std::mem::take(&mut pattern.paths) {
@@ -4930,13 +4936,37 @@ impl GraphFunctions {
                             .join(", ")
                     ),
                 };
-                if spec.condition.is_some() {
-                    return Err(plan(format!(
-                        "in GRAPH_TABLE: a condition in a repeated edge over {shown} is not supported yet; filter the tables in views and define the graph over them"
-                    )));
-                }
+                // Its condition is of each edge table's rows: it reads the
+                // edge alone, and a property a table lacks is NULL there.
+                let condition = match &spec.condition {
+                    None => None,
+                    Some(condition) => {
+                        let parsed = parse_sql_expr(condition)?;
+                        let mut other = None;
+                        let _ = ast::visit_expressions(&parsed, |e| {
+                            if let ast::Expr::CompoundIdentifier(parts) = e {
+                                let first = context.normalize_ident(parts[0].clone());
+                                if spec.var.as_deref() != Some(first.as_str()) || parts.len() != 2 {
+                                    other = Some(e.to_string());
+                                }
+                            }
+                            ControlFlow::<()>::Continue(())
+                        });
+                        if let Some(other) = other {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the condition in a repeated edge over {shown} reads {other}; it can read the edge's own properties only, as e.since > 2020"
+                            )));
+                        }
+                        Some((condition.clone(), parsed))
+                    }
+                };
+                let label = match &condition {
+                    Some((text, _)) => format!("{} WHERE {text}", names.join("|")),
+                    None => names.join("|"),
+                };
+                let made_key: Vec<String> = names.iter().cloned().chain([label.clone()]).collect();
                 // The union of the tables, and of their vertex tables' keys.
-                let (nodes_name, edges_name, vertices) = match made.get(&names) {
+                let (nodes_name, edges_name, vertices, key_type) = match made.get(&made_key) {
                     Some(made) => made.clone(),
                     None => {
                         let mut vertices: Vec<&VertexTable> = Vec::new();
@@ -4967,7 +4997,9 @@ impl GraphFunctions {
                         let number = UNION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let nodes_name = format!("__ursa_union_nodes_{number}");
                         let edges_name = format!("__ursa_union_edges_{number}");
-                        let scan = |table: &TableReference| -> Result<LogicalPlanBuilder> {
+                        let scan = |context: &dyn RelationPlannerContext,
+                                    table: &TableReference|
+                         -> Result<LogicalPlanBuilder> {
                             LogicalPlanBuilder::scan(
                                 table.clone(),
                                 self.graph_source(&graph, table, context)?,
@@ -4978,20 +5010,54 @@ impl GraphFunctions {
                             Expr::Column(Column::new(Some(table.clone()), name))
                         };
                         let mut nodes: Option<LogicalPlanBuilder> = None;
+                        let mut types: Vec<DataType> = Vec::new();
                         for v in &vertices {
-                            let keys = scan(&v.table)?.project(vec![tagged(
-                                tag(v),
-                                column(&v.table, &v.key),
-                            )
-                            .alias("id")])?;
+                            let rows = scan(&*context, &v.table)?;
+                            let (_, key) = rows
+                                .schema()
+                                .qualified_field_with_unqualified_name(&v.key)?;
+                            types.push(key.data_type().clone());
+                            let keys =
+                                rows.project(vec![
+                                    tagged(tag(v), column(&v.table, &v.key)).alias("id")
+                                ])?;
                             nodes = Some(match nodes {
                                 Some(nodes) => nodes.union(keys.build()?)?,
                                 None => keys,
                             });
                         }
                         let mut rows: Option<LogicalPlanBuilder> = None;
+                        let mut read: BTreeMap<String, bool> = BTreeMap::new();
                         for (edge, (source, destination)) in tables.iter().zip(&ends) {
-                            let ends = scan(&edge.table)?.project(vec![
+                            let mut rows_of = scan(&*context, &edge.table)?;
+                            if let Some((_, parsed)) = &condition {
+                                let mut of_table = parsed.clone();
+                                let schema = rows_of.schema().clone();
+                                let mut failed = None;
+                                let _ = ast::visit_expressions_mut(&mut of_table, |e| {
+                                    if let ast::Expr::CompoundIdentifier(parts) = e {
+                                        let property = context.normalize_ident(parts[1].clone());
+                                        let has =
+                                            schema.fields().iter().any(|f| f.name() == &property);
+                                        *read.entry(property.clone()).or_default() |= has;
+                                        let text = match has {
+                                            true => quoted(&property),
+                                            false => "NULL".to_string(),
+                                        };
+                                        match parse_sql_expr(&text) {
+                                            Ok(column) => *e = column,
+                                            Err(error) => failed = Some(error),
+                                        }
+                                    }
+                                    ControlFlow::<()>::Continue(())
+                                });
+                                if let Some(error) = failed {
+                                    return Err(error);
+                                }
+                                let kept = context.sql_to_expr(of_table, &schema)?;
+                                rows_of = rows_of.filter(kept)?;
+                            }
+                            let ends = rows_of.project(vec![
                                 tagged(tag(source), column(&edge.table, &edge.source)).alias("src"),
                                 tagged(tag(destination), column(&edge.table, &edge.destination))
                                     .alias("dst"),
@@ -5000,6 +5066,11 @@ impl GraphFunctions {
                                 Some(rows) => rows.union(ends.build()?)?,
                                 None => ends,
                             });
+                        }
+                        if let Some((property, _)) = read.iter().find(|(_, has)| !**has) {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the condition in a repeated edge over {shown} reads '{property}', which none of them has"
+                            )));
                         }
                         for (name, plan) in [(&nodes_name, nodes), (&edges_name, rows)] {
                             let plan = plan.expect("several tables").build()?;
@@ -5017,7 +5088,7 @@ impl GraphFunctions {
                         });
                         extended.edge_tables.push(super::EdgeTable {
                             // What the result's pattern says the edge is.
-                            name: names.join("|"),
+                            name: label.clone(),
                             table: TableReference::bare(edges_name.clone()),
                             source: "src".to_string(),
                             destination: "dst".to_string(),
@@ -5028,11 +5099,31 @@ impl GraphFunctions {
                             labels: Vec::new(),
                         });
                         let vertices: Vec<VertexTable> = vertices.into_iter().cloned().collect();
+                        let key_type = match types.split_first() {
+                            Some((first, rest)) if rest.iter().all(|t| t == first) => match first {
+                                DataType::Int8 => Some("TINYINT"),
+                                DataType::Int16 => Some("SMALLINT"),
+                                DataType::Int32 => Some("INTEGER"),
+                                DataType::Int64 => Some("BIGINT"),
+                                DataType::UInt8 => Some("TINYINT UNSIGNED"),
+                                DataType::UInt16 => Some("SMALLINT UNSIGNED"),
+                                DataType::UInt32 => Some("INTEGER UNSIGNED"),
+                                DataType::UInt64 => Some("BIGINT UNSIGNED"),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                        .map(str::to_string);
                         made.insert(
-                            names.clone(),
-                            (nodes_name.clone(), names.join("|"), vertices.clone()),
+                            made_key,
+                            (
+                                nodes_name.clone(),
+                                label.clone(),
+                                vertices.clone(),
+                                key_type.clone(),
+                            ),
                         );
-                        (nodes_name, names.join("|"), vertices)
+                        (nodes_name, label, vertices, key_type)
                     }
                 };
                 let vertices: Vec<&VertexTable> = vertices.iter().collect();
@@ -5125,6 +5216,7 @@ impl GraphFunctions {
                 }
                 if let Some(var) = path.var.as_ref().filter(|_| whole) {
                     union_paths.insert(var.clone(), shown.clone());
+                    key_types.insert(var.clone(), key_type.clone());
                 }
                 run.push(Element::Node(left));
                 paths.push(PathPattern {
@@ -5221,6 +5313,8 @@ impl GraphFunctions {
         // What reads the union's rows is refused.
         let mut texts = vec![pattern.columns.clone()];
         texts.extend(pattern.condition.clone());
+        // ONE ROW PER reads its path in hidden columns.
+        let per_row = pattern.rows.is_some() || pattern.columns.contains(ROWS);
         let mut refused = None;
         for item in parse_select_items(&texts.join(", "))? {
             let _ = ast::visit_expressions(&item, |e| {
@@ -5250,10 +5344,19 @@ impl GraphFunctions {
                         let listed = matches!(name.as_str(), "vertices" | "edges" | "element_id");
                         if let Some(ident) = argument.filter(|_| listed) {
                             let read = reads(ident, &union_paths).or_else(|| reads(ident, &edges));
+                            // The nodes of a path are read, by their keys.
+                            let read = read.filter(|(var, _)| {
+                                name != "vertices" || per_row || !union_paths.contains_key(var)
+                            });
                             if let Some((var, tables)) = read {
-                                refused = Some(format!(
-                                    "{name}({var}) is not available yet for a repeated edge over {tables}; path_length() is, and so are the nodes at its two ends"
-                                ));
+                                refused = Some(match per_row {
+                                    true if union_paths.contains_key(&var) => format!(
+                                        "ONE ROW PER is not available yet for a repeated edge over {tables}; vertices() gives its path's nodes"
+                                    ),
+                                    _ => format!(
+                                        "{name}({var}) is not available yet for a repeated edge over {tables}; path_length() and vertices() are, and so are the nodes at its two ends"
+                                    ),
+                                });
                             }
                         }
                     }
@@ -5264,6 +5367,56 @@ impl GraphFunctions {
         }
         if let Some(refused) = refused {
             return Err(plan(format!("in GRAPH_TABLE: {refused}")));
+        }
+        // vertices(p) of such a path: the nodes' keys, without their tables.
+        let keys_of = |text: &str| -> Result<String> {
+            let mut items = parse_select_items(text)?;
+            let mut failed = None;
+            for item in &mut items {
+                let _ = ast::visit_expressions_mut(item, |e| {
+                    let ast::Expr::Function(function) = &*e else {
+                        return ControlFlow::<()>::Continue(());
+                    };
+                    let path = match &function.args {
+                        ast::FunctionArguments::List(list) => match list.args.as_slice() {
+                            [FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(
+                                ident,
+                            )))] => Some(context.normalize_ident(ident.clone())),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let key_type = path.as_ref().and_then(|p| key_types.get(p));
+                    if function.name.to_string().eq_ignore_ascii_case("vertices") {
+                        if let Some(key_type) = key_type {
+                            let keys = format!("{}({e})", super::composite::UNION_KEYS);
+                            let keys = match key_type {
+                                Some(key_type) => format!("CAST({keys} AS {key_type}[])"),
+                                None => keys,
+                            };
+                            match parse_sql_expr(&keys) {
+                                Ok(keys) => *e = keys,
+                                Err(error) => failed = Some(error),
+                            }
+                        }
+                    }
+                    ControlFlow::<()>::Continue(())
+                });
+            }
+            match failed {
+                Some(error) => Err(error),
+                None => Ok(items
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")),
+            }
+        };
+        if !key_types.is_empty() && !per_row {
+            pattern.columns = keys_of(&pattern.columns)?;
+            if let Some(condition) = &pattern.condition {
+                pattern.condition = Some(keys_of(condition)?);
+            }
         }
         conditions.extend(pattern.condition.take().map(|c| format!("({c})")));
         pattern.condition = Some(conditions.join(" AND "));

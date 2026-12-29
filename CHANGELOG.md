@@ -49,10 +49,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `(a:person)-[e]->{1,2}(b)` without a label. Before, it was refused with
   "a path search runs over one edge table for now". Each step may follow any
   of the tables, and nodes of different vertex tables stay apart when their
-  keys are equal. `path_length(p)` and the nodes at the two ends are read;
-  `vertices(p)`, `edges(p)`, `element_id(p)`, the edge's properties and a
-  condition in the edge are refused for now, as is a vertex table with a key
-  of several columns. Each edge table must name its vertex tables with
+  keys are equal. A condition in the edge reads the edge's own properties,
+  where one that a table lacks is NULL: `-[e WHERE e.since > 2020]->+`.
+  `path_length(p)`, `vertices(p)` (the nodes' keys) and the nodes at the two
+  ends are read; `edges(p)`, `element_id(p)`, the edge's properties in
+  `COLUMNS` and `ONE ROW PER` are refused for now, as is a vertex table with a
+  key of several columns. Each edge table must name its vertex tables with
   `REFERENCES`. A quantified or undirected edge of one edge table that joins
   two vertex tables, `(a:person)-[:studies_at]-{2,2}(b:person)`, is searched
   the same way; before, it was refused with "it cannot repeat".

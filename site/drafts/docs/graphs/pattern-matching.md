@@ -335,7 +335,7 @@ A quantified edge with several labels, or with none in a graph of several edge t
 MATCH ANY SHORTEST (t:tag)-[:has_type|subclass_of]->+(c:tagclass WHERE c.name = 'Monarch')
 ```
 
-The search runs over those edge tables together. An edge table that joins two vertex tables is searched the same way when its edge repeats or goes either way: `(a:person)-[:studies_at]-{2,2}(b:person)` is the people at the same school. Nodes of different vertex tables stay apart even when their keys are equal: tag 1 is never taken for class 1. `path_length(p)` and the nodes at the two ends are available; the path's own nodes and edges (`vertices(p)`, `edges(p)`, the edge's properties, a condition in the edge) are not yet, and are refused with a message. Each of the edge tables must say which vertex tables it joins, with `REFERENCES`.
+The search runs over those edge tables together. An edge table that joins two vertex tables is searched the same way when its edge repeats or goes either way: `(a:person)-[:studies_at]-{2,2}(b:person)` is the people at the same school. Nodes of different vertex tables stay apart even when their keys are equal: tag 1 is never taken for class 1. A condition in the edge reads the edge's own properties, and a property that one of the tables lacks is NULL for its rows, so `-[e WHERE e.since > 2020]->+` follows only edges of tables that have `since`. `path_length(p)`, the nodes at the two ends and `vertices(p)` are available; `vertices(p)` is the nodes' keys, without their tables. The path's edges (`edges(p)`, the edge's properties in `COLUMNS`) and `ONE ROW PER` over it are not yet, and are refused with a message. Each of the edge tables must say which vertex tables it joins, with `REFERENCES`.
 
 ### One row per vertex or step
 
@@ -448,7 +448,7 @@ These are refused with a message:
 
 - a path mode on a path of more than one edge; a selector on one beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
-- for a quantified edge that can be a row of several edge tables, or whose edge table joins two vertex tables: a condition in it, its properties, and `vertices(p)`, `edges(p)` and `element_id(p)` of its path (`path_length(p)` and the nodes at its ends work); such an edge when a vertex table has a key of several columns;
+- for a quantified edge that can be a row of several edge tables, or whose edge table joins two vertex tables: its properties in `COLUMNS`, `edges(p)` and `element_id(p)` of its path, and `ONE ROW PER` over it (a condition in it, `path_length(p)`, `vertices(p)` and the nodes at its ends work); such an edge when a vertex table has a key of several columns;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
 - `ONE ROW PER VERTEX` or `ONE ROW PER STEP` over a path whose vertices or edges are rows of several tables (return `vertices(p)` or `edges(p)` and `unnest` them), and `IN` with several paths;
 - a pattern that reads a table before it in the `FROM` without `LATERAL` (see above);
