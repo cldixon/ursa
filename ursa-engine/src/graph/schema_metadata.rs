@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{DFSchema, DFSchemaRef};
@@ -148,7 +149,9 @@ impl SchemaMetadataExec {
     /// `input` under `schema`, which must be `input`'s schema but for its
     /// metadata.
     pub fn try_new(input: Arc<dyn ExecutionPlan>, schema: SchemaRef) -> Result<Self> {
-        if !schema.contains(&input.schema()) {
+        // The fields are the input's; the schema's own metadata may replace
+        // the input's, as when a subquery under it left a pattern's.
+        if !schema.fields().contains(input.schema().fields()) {
             return Err(DataFusionError::Internal(format!(
                 "SchemaMetadataExec: the schema must be its input's but for metadata; got {schema:?} over {:?}",
                 input.schema()
@@ -227,8 +230,11 @@ impl ExecutionPlan for SchemaMetadataExec {
         let schema = Arc::clone(&self.schema);
         let relabel = Arc::clone(&schema);
         let batches = self.input.execute(partition, context)?.map(move |batch| {
-            batch?
-                .with_schema(Arc::clone(&relabel))
+            // The same columns under the schema: `with_schema` would refuse
+            // metadata that replaces the input's.
+            let batch = batch?;
+            let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+            RecordBatch::try_new_with_options(Arc::clone(&relabel), batch.columns().to_vec(), &rows)
                 .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
         });
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, batches)))

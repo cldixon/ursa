@@ -2551,8 +2551,9 @@ impl GraphFunctions {
         let mut pattern = super::pattern::parse(&body)?;
         let rows = rows_of_a_path(&mut pattern, context)?;
         let (pattern, kept) = paths_of_several_edges(pattern, context)?;
-        let pattern = paths_of_single_edges(pattern, context)?;
         let graph = self.graph(&pattern.graph)?;
+        let (pattern, graph, _unions) = self.edges_of_several_tables(pattern, graph, context)?;
+        let pattern = paths_of_single_edges(pattern, context)?;
         let rows = match rows {
             Some(rows) => {
                 let tables = self.tables_of_rows(&rows, &graph, context)?;
@@ -4723,6 +4724,553 @@ fn keep_paths(plan: LogicalPlan, kept: &[KeptPath]) -> Result<LogicalPlan> {
     plan.project(shown)?.build()
 }
 
+thread_local! {
+    /// The tables a plan in the making reads that no catalog has: the
+    /// unions [`edges_of_several_tables`] searches, by name.
+    static UNIONS: std::cell::RefCell<HashMap<String, Arc<dyn TableSource>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// The names [`edges_of_several_tables`] gave its unions, forgotten when the
+/// pattern is planned: their scans hold the views by then.
+#[derive(Default)]
+struct Unions(Vec<String>);
+
+impl Drop for Unions {
+    fn drop(&mut self) {
+        UNIONS.with(|unions| {
+            for name in &self.0 {
+                unions.borrow_mut().remove(name);
+            }
+        });
+    }
+}
+
+/// The next union's number.
+static UNION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl GraphFunctions {
+    /// `pattern` with each searched edge that can be a row of several edge
+    /// tables (`-[:knows|follows]->+`) searched over those tables together,
+    /// and the graph to match it on: `graph` with the tables that search
+    /// reads (URSA-225).
+    ///
+    /// A path search runs on one edge table's index, so the edge tables are
+    /// read as one: a view that is their `UNION ALL`. Its two ends can then
+    /// be rows of different vertex tables, whose keys may be equal (tag 1 and
+    /// class 1), so the view names each endpoint by its table and its key
+    /// (`'0:1'`, `'1:1'`), and its nodes are another view, the union of
+    /// those vertex tables' keys named the same way. The edge becomes a path
+    /// of its own between two nodes of that view, each equal by a condition
+    /// to the node written at that end:
+    ///
+    /// ```text
+    /// (t:tag)-[:has_type|subclass_of]->+(c:tagclass)
+    /// (t:tag), (c:tagclass), (s:nodes)-[:edges]->+(d:nodes)
+    ///     WHERE s.id = '0:' || t.id AND d.id = '1:' || c.id
+    /// ```
+    ///
+    /// A search starts from the nodes its first node's own conditions keep,
+    /// so `s` is given `t`'s: `s.id IN (the ids of the pattern (t:tag WHERE
+    /// …))`; `d` likewise, for the search's targets.
+    ///
+    /// The path's length is the search's. What names its nodes and edges
+    /// (`vertices(p)`, `edges(p)`, the edge's properties) is refused for now:
+    /// they are the views' rows, not the tables'.
+    fn edges_of_several_tables(
+        &self,
+        mut pattern: super::pattern::Pattern,
+        graph: Arc<PropertyGraph>,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(super::pattern::Pattern, Arc<PropertyGraph>, Unions)> {
+        use super::pattern::{Element, Mode, PathPattern, Selector, Spec, ANY_LABEL, PATH_ELEMENT};
+        use datafusion::logical_expr::{binary_expr, lit, Operator};
+        let mut unions = Unions::default();
+        // The edge tables an edge's labels name.
+        let tables_of = |spec: &Spec| -> Vec<&super::EdgeTable> {
+            let any = spec.labels.is_empty() || spec.labels.iter().any(|l| l == ANY_LABEL);
+            graph
+                .edge_tables
+                .iter()
+                .filter(|e| any || spec.labels.iter().any(|l| e.answers_to(l)))
+                .collect()
+        };
+        // An edge table that joins two vertex tables: an edge of it that
+        // repeats, or goes either way, is searched as several tables are, its
+        // nodes named by their tables.
+        let between_two = |edge: &super::EdgeTable| match (
+            graph.endpoint_vertex(edge, true),
+            graph.endpoint_vertex(edge, false),
+        ) {
+            (Some(source), Some(destination)) => source.name != destination.name,
+            _ => false,
+        };
+        let searched = |path: &PathPattern, element: &Element| match element {
+            Element::Edge(spec, direction, quantifier) => match tables_of(spec).as_slice() {
+                [] => false,
+                [edge] => quantifier.is_some_and(|q| {
+                    between_two(edge)
+                        && (q != super::pattern::Quantifier::ONCE
+                            || *direction == super::pattern::Direction::Any)
+                }),
+                _ => {
+                    quantifier.is_some()
+                        || path.selector != Selector::All
+                        || path.mode != Mode::Walk
+                }
+            },
+            Element::Node(_) => false,
+        };
+        if !pattern
+            .paths
+            .iter()
+            .any(|p| p.elements.iter().any(|e| searched(p, e)))
+        {
+            return Ok((pattern, graph, unions));
+        }
+        let quoted = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+        let text = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let mut extended = (*graph).clone();
+        // An end that refers to its one vertex table by default says so, now
+        // that the graph gets more.
+        for edge in &mut extended.edge_tables {
+            for source in [true, false] {
+                let vertex = graph.endpoint_vertex(edge, source).map(|v| v.name.clone());
+                match source {
+                    true => edge.source_vertex = vertex,
+                    false => edge.destination_vertex = vertex,
+                }
+            }
+        }
+        // A node's key, named by its table: `'<table's number>:<key>'`.
+        let tag = |v: &VertexTable| {
+            let at = graph
+                .vertex_tables
+                .iter()
+                .position(|t| t.name == v.name)
+                .expect("a vertex table of the graph");
+            format!("{at}:")
+        };
+        let tagged = |tag: String, column: Expr| {
+            binary_expr(
+                lit(tag),
+                Operator::StringConcat,
+                cast(column, DataType::Utf8),
+            )
+        };
+        // The same of a node variable, as SQL in the pattern.
+        let tagged_sql = |var: &str, vertices: &[&VertexTable]| {
+            let cases: Vec<String> = vertices
+                .iter()
+                .map(|v| {
+                    format!(
+                        "WHEN {}({}, {}) THEN {}",
+                        super::pattern::IS_LABELED,
+                        quoted(var),
+                        text(&v.name),
+                        text(&tag(v))
+                    )
+                })
+                .collect();
+            format!(
+                "(CASE {} END || CAST(element_id({}) AS VARCHAR))",
+                cases.join(" "),
+                quoted(var)
+            )
+        };
+        let mut conditions: Vec<String> = Vec::new();
+        // The edge and path variables that are now a union's, and the edge
+        // tables of each.
+        let mut edges: BTreeMap<String, String> = BTreeMap::new();
+        let mut union_paths: BTreeMap<String, String> = BTreeMap::new();
+        let mut made: BTreeMap<Vec<String>, (String, String, Vec<VertexTable>)> = BTreeMap::new();
+        let mut unnamed = 0;
+        let mut paths = Vec::new();
+        for path in std::mem::take(&mut pattern.paths) {
+            if !path.elements.iter().any(|e| searched(&path, e)) {
+                paths.push(path);
+                continue;
+            }
+            let whole =
+                path.var.is_some() || path.selector != Selector::All || path.mode != Mode::Walk;
+            if whole && path.elements.len() > 3 {
+                return Err(plan(
+                    "in GRAPH_TABLE: a path mode over a path of several edges is not supported yet"
+                        .to_string(),
+                ));
+            }
+            let mut run: Vec<Element> = Vec::new();
+            let mut elements = path.elements.iter().cloned().peekable();
+            while let Some(element) = elements.next() {
+                if !searched(&path, &element) {
+                    run.push(element);
+                    continue;
+                }
+                let Element::Edge(spec, direction, quantifier) = element else {
+                    unreachable!("a searched element is an edge")
+                };
+                let tables = tables_of(&spec);
+                let names: Vec<String> = tables.iter().map(|e| e.name.clone()).collect();
+                let shown = match tables.as_slice() {
+                    [edge] => format!(
+                        "two vertex tables ({} and {})",
+                        edge.source_vertex
+                            .as_deref()
+                            .map_or("", |v| graph.spelled(v)),
+                        edge.destination_vertex
+                            .as_deref()
+                            .map_or("", |v| graph.spelled(v)),
+                    ),
+                    _ => format!(
+                        "several edge tables ({})",
+                        names
+                            .iter()
+                            .map(|n| graph.spelled(n))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                if spec.condition.is_some() {
+                    return Err(plan(format!(
+                        "in GRAPH_TABLE: a condition in a repeated edge over {shown} is not supported yet; filter the tables in views and define the graph over them"
+                    )));
+                }
+                // The union of the tables, and of their vertex tables' keys.
+                let (nodes_name, edges_name, vertices) = match made.get(&names) {
+                    Some(made) => made.clone(),
+                    None => {
+                        let mut vertices: Vec<&VertexTable> = Vec::new();
+                        let mut ends = Vec::new();
+                        for edge in &tables {
+                            let (Some(source), Some(destination)) = (
+                                graph.endpoint_vertex(edge, true),
+                                graph.endpoint_vertex(edge, false),
+                            ) else {
+                                return Err(plan(format!(
+                                    "in GRAPH_TABLE: a repeated edge over {shown} needs each edge table to say which vertex tables it joins, and '{}' does not; add REFERENCES to its SOURCE KEY and DESTINATION KEY",
+                                    graph.spelled(&edge.name)
+                                )));
+                            };
+                            for v in [source, destination] {
+                                if !v.key_columns.is_empty() {
+                                    return Err(plan(format!(
+                                        "in GRAPH_TABLE: a repeated edge over {shown} does not take a vertex table with a key of several columns ('{}') yet",
+                                        graph.spelled(&v.name)
+                                    )));
+                                }
+                                if !vertices.iter().any(|t| t.name == v.name) {
+                                    vertices.push(v);
+                                }
+                            }
+                            ends.push((source, destination));
+                        }
+                        let number = UNION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let nodes_name = format!("__ursa_union_nodes_{number}");
+                        let edges_name = format!("__ursa_union_edges_{number}");
+                        let scan = |table: &TableReference| -> Result<LogicalPlanBuilder> {
+                            LogicalPlanBuilder::scan(
+                                table.clone(),
+                                self.graph_source(&graph, table, context)?,
+                                None,
+                            )
+                        };
+                        let column = |table: &TableReference, name: &str| {
+                            Expr::Column(Column::new(Some(table.clone()), name))
+                        };
+                        let mut nodes: Option<LogicalPlanBuilder> = None;
+                        for v in &vertices {
+                            let keys = scan(&v.table)?.project(vec![tagged(
+                                tag(v),
+                                column(&v.table, &v.key),
+                            )
+                            .alias("id")])?;
+                            nodes = Some(match nodes {
+                                Some(nodes) => nodes.union(keys.build()?)?,
+                                None => keys,
+                            });
+                        }
+                        let mut rows: Option<LogicalPlanBuilder> = None;
+                        for (edge, (source, destination)) in tables.iter().zip(&ends) {
+                            let ends = scan(&edge.table)?.project(vec![
+                                tagged(tag(source), column(&edge.table, &edge.source)).alias("src"),
+                                tagged(tag(destination), column(&edge.table, &edge.destination))
+                                    .alias("dst"),
+                            ])?;
+                            rows = Some(match rows {
+                                Some(rows) => rows.union(ends.build()?)?,
+                                None => ends,
+                            });
+                        }
+                        for (name, plan) in [(&nodes_name, nodes), (&edges_name, rows)] {
+                            let plan = plan.expect("several tables").build()?;
+                            let view: Arc<dyn TableSource> =
+                                provider_as_source(Arc::new(ViewTable::new(plan, None)));
+                            UNIONS.with(|unions| unions.borrow_mut().insert(name.clone(), view));
+                            unions.0.push(name.clone());
+                        }
+                        extended.vertex_tables.push(VertexTable {
+                            name: nodes_name.clone(),
+                            table: TableReference::bare(nodes_name.clone()),
+                            key: "id".to_string(),
+                            key_columns: Vec::new(),
+                            labels: Vec::new(),
+                        });
+                        extended.edge_tables.push(super::EdgeTable {
+                            // What the result's pattern says the edge is.
+                            name: names.join("|"),
+                            table: TableReference::bare(edges_name.clone()),
+                            source: "src".to_string(),
+                            destination: "dst".to_string(),
+                            source_columns: Vec::new(),
+                            destination_columns: Vec::new(),
+                            source_vertex: Some(nodes_name.clone()),
+                            destination_vertex: Some(nodes_name.clone()),
+                            labels: Vec::new(),
+                        });
+                        let vertices: Vec<VertexTable> = vertices.into_iter().cloned().collect();
+                        made.insert(
+                            names.clone(),
+                            (nodes_name.clone(), names.join("|"), vertices.clone()),
+                        );
+                        (nodes_name, names.join("|"), vertices)
+                    }
+                };
+                let vertices: Vec<&VertexTable> = vertices.iter().collect();
+                // The nodes written at its two ends, named.
+                let mut name = |spec: &mut Spec| {
+                    spec.var
+                        .get_or_insert_with(|| {
+                            unnamed += 1;
+                            format!("{PATH_ELEMENT}u{unnamed}")
+                        })
+                        .clone()
+                };
+                let Some(Element::Node(mut left)) = run.pop() else {
+                    unreachable!("an edge follows a node")
+                };
+                let Some(Element::Node(mut right)) = elements.next() else {
+                    unreachable!("a node follows an edge")
+                };
+                let (left_name, right_name) = (name(&mut left), name(&mut right));
+                // The union's node at an end: the written node's, by its
+                // conditions if they read it alone.
+                let mut end = |written: &Spec, written_name: &str| -> Result<Spec> {
+                    unnamed += 1;
+                    // Named after the node it stands for: the result's
+                    // pattern says the edge goes from and to that one.
+                    let var = format!("{}{unnamed}_{written_name}", super::pattern::UNION_END);
+                    let alone = match &written.condition {
+                        None => true,
+                        Some(condition) => {
+                            let mut alone = true;
+                            let _ = ast::visit_expressions(&parse_sql_expr(condition)?, |e| {
+                                if let ast::Expr::CompoundIdentifier(parts) = e {
+                                    let first = context.normalize_ident(parts[0].clone());
+                                    alone &= first == written_name;
+                                }
+                                ControlFlow::<()>::Continue(())
+                            });
+                            alone
+                        }
+                    };
+                    let bound = written.condition.is_some() || !written.labels.is_empty();
+                    let condition = (alone && bound).then(|| {
+                        let labels = match written.labels.is_empty() {
+                            true => String::new(),
+                            false => format!(
+                                ":{}",
+                                written
+                                    .labels
+                                    .iter()
+                                    .map(|l| match l.as_str() {
+                                        ANY_LABEL => l.clone(),
+                                        _ => quoted(l),
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("|")
+                            ),
+                        };
+                        let condition = written
+                            .condition
+                            .as_ref()
+                            .map(|c| format!(" WHERE {c}"))
+                            .unwrap_or_default();
+                        let body = format!(
+                            "{} MATCH ({}{labels}{condition}) COLUMNS ({} AS id)",
+                            quoted(&graph.name),
+                            quoted(written_name),
+                            tagged_sql(written_name, &vertices)
+                        );
+                        format!(
+                            "{}.\"id\" IN (SELECT id FROM {}({}))",
+                            quoted(&var),
+                            super::pattern::FUNCTION,
+                            text(&body)
+                        )
+                    });
+                    conditions.push(format!(
+                        "{}.\"id\" = {}",
+                        quoted(&var),
+                        tagged_sql(written_name, &vertices)
+                    ));
+                    Ok(Spec {
+                        var: Some(var),
+                        labels: vec![nodes_name.clone()],
+                        condition,
+                    })
+                };
+                let (start, finish) = (end(&left, &left_name)?, end(&right, &right_name)?);
+                if let Some(var) = &spec.var {
+                    edges.insert(var.clone(), shown.clone());
+                }
+                if let Some(var) = path.var.as_ref().filter(|_| whole) {
+                    union_paths.insert(var.clone(), shown.clone());
+                }
+                run.push(Element::Node(left));
+                paths.push(PathPattern {
+                    var: None,
+                    selector: Selector::All,
+                    mode: Mode::Walk,
+                    elements: std::mem::take(&mut run),
+                });
+                paths.push(PathPattern {
+                    var: path.var.clone().filter(|_| whole),
+                    selector: path.selector,
+                    mode: path.mode,
+                    elements: vec![
+                        Element::Node(start),
+                        Element::Edge(
+                            Spec {
+                                var: spec.var.clone(),
+                                labels: vec![edges_name],
+                                condition: None,
+                            },
+                            direction,
+                            quantifier,
+                        ),
+                        Element::Node(finish),
+                    ],
+                });
+                // The path goes on from the node at its end: written once,
+                // in a path of its own, and named again where it goes on.
+                if elements.peek().is_some() {
+                    paths.push(PathPattern {
+                        var: None,
+                        selector: Selector::All,
+                        mode: Mode::Walk,
+                        elements: vec![Element::Node(right)],
+                    });
+                    run.push(Element::Node(Spec {
+                        var: Some(right_name),
+                        ..Spec::default()
+                    }));
+                } else {
+                    run.push(Element::Node(right));
+                }
+            }
+            paths.push(PathPattern {
+                var: None,
+                selector: Selector::All,
+                mode: Mode::Walk,
+                elements: run,
+            });
+        }
+        // A node or an edge without a label is one of the graph's own
+        // tables, not of a union.
+        let all = |names: Vec<&String>| names.into_iter().cloned().collect::<Vec<_>>();
+        let specs = |paths: &[PathPattern]| -> Vec<Spec> {
+            let elements = paths.iter().flat_map(|p| &p.elements);
+            elements
+                .map(|e| match e {
+                    Element::Node(spec) | Element::Edge(spec, ..) => spec.clone(),
+                })
+                .collect()
+        };
+        // The variables that have a label somewhere.
+        let labeled: BTreeSet<String> = specs(&paths)
+            .into_iter()
+            .filter(|s| !s.labels.is_empty())
+            .filter_map(|s| s.var)
+            .collect();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for path in &mut paths {
+            for element in &mut path.elements {
+                let (spec, every) = match element {
+                    Element::Node(spec) => (
+                        spec,
+                        all(graph.vertex_tables.iter().map(|v| &v.name).collect()),
+                    ),
+                    Element::Edge(spec, ..) => (
+                        spec,
+                        all(graph.edge_tables.iter().map(|e| &e.name).collect()),
+                    ),
+                };
+                let open = spec.labels.iter().any(|l| l == ANY_LABEL);
+                // A variable written several times is labeled once.
+                let unlabeled = spec.labels.is_empty()
+                    && match &spec.var {
+                        None => true,
+                        Some(var) => !labeled.contains(var) && seen.insert(var.clone()),
+                    };
+                if open || unlabeled {
+                    spec.labels = every;
+                }
+            }
+        }
+        pattern.paths = paths;
+        // What reads the union's rows is refused.
+        let mut texts = vec![pattern.columns.clone()];
+        texts.extend(pattern.condition.clone());
+        let mut refused = None;
+        for item in parse_select_items(&texts.join(", "))? {
+            let _ = ast::visit_expressions(&item, |e| {
+                let reads = |ident: &ast::Ident, of: &BTreeMap<String, String>| {
+                    let name = context.normalize_ident(ident.clone());
+                    of.get(&name).map(|tables| (name, tables.clone()))
+                };
+                match e {
+                    ast::Expr::CompoundIdentifier(parts) => {
+                        if let Some((edge, tables)) = reads(&parts[0], &edges) {
+                            refused = Some(format!(
+                                "edge '{edge}' is repeated over {tables}, so its properties are not read yet"
+                            ));
+                        }
+                    }
+                    ast::Expr::Function(function) => {
+                        let name = function.name.to_string().to_lowercase();
+                        let argument = match &function.args {
+                            ast::FunctionArguments::List(list) => match list.args.as_slice() {
+                                [FunctionArg::Unnamed(FunctionArgExpr::Expr(
+                                    ast::Expr::Identifier(ident),
+                                ))] => Some(ident),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let listed = matches!(name.as_str(), "vertices" | "edges" | "element_id");
+                        if let Some(ident) = argument.filter(|_| listed) {
+                            let read = reads(ident, &union_paths).or_else(|| reads(ident, &edges));
+                            if let Some((var, tables)) = read {
+                                refused = Some(format!(
+                                    "{name}({var}) is not available yet for a repeated edge over {tables}; path_length() is, and so are the nodes at its two ends"
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+        if let Some(refused) = refused {
+            return Err(plan(format!("in GRAPH_TABLE: {refused}")));
+        }
+        conditions.extend(pattern.condition.take().map(|c| format!("({c})")));
+        pattern.condition = Some(conditions.join(" AND "));
+        Ok((pattern, Arc::new(extended), unions))
+    }
+}
+
 /// The columns [`rows_of_a_path`] adds to a pattern's `COLUMNS`, and those
 /// [`GraphRelationPlanner::one_row_per`] adds to the match: `__ursa_rows_…`.
 const ROWS: &str = "__ursa_rows_";
@@ -5607,6 +6155,13 @@ impl GraphFunctions {
         table: &TableReference,
         context: &dyn RelationPlannerContext,
     ) -> Result<Arc<dyn TableSource>> {
+        // A union a pattern in the making searches (URSA-225).
+        if let TableReference::Bare { table } = table {
+            if let Some(source) = UNIONS.with(|unions| unions.borrow().get(table.as_ref()).cloned())
+            {
+                return Ok(source);
+            }
+        }
         let provider = context.context_provider();
         if let Ok(source) = provider.get_table_source(table.clone()) {
             return Ok(source);
