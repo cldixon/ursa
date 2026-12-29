@@ -4883,8 +4883,10 @@ impl GraphFunctions {
         // tables of each.
         let mut edges: BTreeMap<String, String> = BTreeMap::new();
         let mut union_paths: BTreeMap<String, String> = BTreeMap::new();
-        let mut made: BTreeMap<Vec<String>, (String, String, Vec<VertexTable>, Option<String>)> =
-            BTreeMap::new();
+        // A union made: its nodes' table, its edges' label, its vertex
+        // tables and their keys' type.
+        type Made = (String, String, Vec<VertexTable>, Option<String>);
+        let mut made: BTreeMap<Vec<String>, Made> = BTreeMap::new();
         // The type the keys of a union path's nodes are cast to, if its
         // vertex tables' keys are of one type.
         let mut key_types: BTreeMap<String, Option<String>> = BTreeMap::new();
