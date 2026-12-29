@@ -2548,9 +2548,18 @@ impl GraphFunctions {
             },
             _ => return Err(graph_table_usage()),
         };
-        let (pattern, kept) = paths_of_several_edges(super::pattern::parse(&body)?, context)?;
+        let mut pattern = super::pattern::parse(&body)?;
+        let rows = rows_of_a_path(&mut pattern, context)?;
+        let (pattern, kept) = paths_of_several_edges(pattern, context)?;
         let pattern = paths_of_single_edges(pattern, context)?;
         let graph = self.graph(&pattern.graph)?;
+        let rows = match rows {
+            Some(rows) => {
+                let tables = self.tables_of_rows(&rows, &graph, context)?;
+                Some((rows, tables))
+            }
+            None => None,
+        };
         let _inside = InPattern::set(true);
         let analysis = self.analyze(&pattern, &graph, context)?;
         let plan = match analysis.usage == super::pattern::Usage::default() {
@@ -2576,6 +2585,10 @@ impl GraphFunctions {
         // the outer `p` is in scope (URSA-141): refused before DataFusion's
         // physical planner meets the outer reference.
         let plan = keep_paths(plan, &kept)?;
+        let plan = match rows {
+            Some((rows, tables)) => self.one_row_per(plan, rows, tables, &graph, context)?,
+            None => plan,
+        };
         let plan = LogicalPlanBuilder::from(plan);
         let plan = match alias {
             Some(_) => plan.build()?,
@@ -3471,7 +3484,7 @@ impl GraphFunctions {
         lowered: &super::pattern::Lowered,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlanBuilder> {
-        use super::edge_rows::{EdgeRowsNode, EDGE_ROW};
+        use super::edge_rows::EDGE_ROW;
         use datafusion::logical_expr::JoinType;
         const PATH: &str = "__ursa_group_path";
         const EDGE: &str = "__ursa_group_edge";
@@ -3487,32 +3500,14 @@ impl GraphFunctions {
                 .expect("an aggregate's segment");
             // The edge table's rows, numbered as the paths' edges are, under
             // the edge variable's name.
-            let table = self.graph_source(graph, &segment.edges, context)?;
-            let scan = LogicalPlanBuilder::scan(segment.edges.clone(), table, None)?.build()?;
-            let at = |column: &str| scan.schema().as_arrow().index_of(column);
-            let endpoints = (at(&segment.source)?, at(&segment.destination)?);
-            let rows = LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
-                node: Arc::new(EdgeRowsNode::try_new(Arc::new(scan), endpoints)?),
-            }));
-            let unqualified = |name: &str| Expr::Column(Column::new_unqualified(name));
-            let properties: Vec<Expr> = match &segment.properties {
-                None => rows
-                    .schema()
-                    .fields()
-                    .iter()
-                    .filter(|f| !super::composite::is_derived(f.name()))
-                    .map(|f| unqualified(f.name()))
-                    .collect(),
-                Some(properties) => properties
-                    .iter()
-                    .map(|(column, name)| unqualified(column).alias(name))
-                    .chain([unqualified(EDGE_ROW)])
-                    .collect(),
-            };
-            let edges = rows
-                .project(properties)?
-                .alias(segment.edge.as_str())?
-                .build()?;
+            let edges = self.edge_rows(
+                graph,
+                &segment.edges,
+                (&segment.source, &segment.destination),
+                &segment.properties,
+                &segment.edge,
+                context,
+            )?;
             let list = Expr::Column(Column::new(Some(name), super::path_search::EDGES));
             let path = || Expr::Column(Column::from_name(PATH));
             let steps = LogicalPlanBuilder::from(matched.clone())
@@ -3549,6 +3544,330 @@ impl GraphFunctions {
             )?;
         }
         Ok(out)
+    }
+
+    /// The rows of `table`, an edge table whose endpoints are the columns
+    /// `source` and `destination`, numbered as a path's `edges` number them
+    /// ([`super::edge_rows`]), under the name `var`: its `properties` (as
+    /// [`super::pattern::Source::columns`] lists them; `None` is every
+    /// column) and its row number.
+    #[allow(clippy::too_many_arguments)]
+    fn edge_rows(
+        &self,
+        graph: &PropertyGraph,
+        table: &TableReference,
+        (source, destination): (&str, &str),
+        properties: &Option<Vec<(String, String)>>,
+        var: &str,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        use super::edge_rows::{EdgeRowsNode, EDGE_ROW};
+        let scan = LogicalPlanBuilder::scan(
+            table.clone(),
+            self.graph_source(graph, table, context)?,
+            None,
+        )?
+        .build()?;
+        let at = |column: &str| scan.schema().as_arrow().index_of(column);
+        let endpoints = (at(source)?, at(destination)?);
+        let rows = LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
+            node: Arc::new(EdgeRowsNode::try_new(Arc::new(scan), endpoints)?),
+        }));
+        let unqualified = |name: &str| Expr::Column(Column::new_unqualified(name));
+        let columns: Vec<Expr> = match properties {
+            None => rows
+                .schema()
+                .fields()
+                .iter()
+                .filter(|f| !super::composite::is_derived(f.name()))
+                .map(|f| unqualified(f.name()))
+                .collect(),
+            Some(properties) => properties
+                .iter()
+                .map(|(column, name)| unqualified(column).alias(name))
+                .chain([unqualified(EDGE_ROW)])
+                .collect(),
+        };
+        rows.project(columns)?.alias(var)?.build()
+    }
+
+    /// The vertex table, and for `ONE ROW PER STEP` the edge table, that the
+    /// vertices and edges of `per`'s path are rows of (element names): the
+    /// clause's variables have one table's properties each.
+    fn tables_of_rows(
+        &self,
+        per: &PathRows,
+        graph: &PropertyGraph,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let clause = per.rows.clause();
+        let step = per.rows.step();
+        // The one vertex table and the one edge table of the path.
+        let (vertices, edges) = {
+            let context: &dyn RelationPlannerContext = context;
+            let schema_of = |table: &TableReference| -> Result<Arc<Schema>> {
+                Ok(self.graph_source(graph, table, context)?.schema())
+            };
+            let combinations = super::pattern::lower(
+                &per.probe,
+                graph,
+                &schema_of,
+                &super::pattern::Usage::default(),
+            )?;
+            let mut vertices: BTreeSet<Option<String>> = BTreeSet::new();
+            let mut edges: BTreeSet<String> = BTreeSet::new();
+            for variable in combinations.iter().flat_map(|c| &c.variables) {
+                match &variable.kind {
+                    super::pattern::VariableKind::Node { label, .. }
+                        if per.nodes.contains(&variable.var) =>
+                    {
+                        vertices.insert(label.clone());
+                    }
+                    super::pattern::VariableKind::Edge { label }
+                        if per.edges.contains(&variable.var) =>
+                    {
+                        edges.insert(label.clone());
+                    }
+                    _ => {}
+                }
+            }
+            (vertices, edges)
+        };
+        let one = |tables: Vec<String>, what: &str, var: &str, list: &str| {
+            match tables.as_slice()
+        {
+            [table] => Ok(table.clone()),
+            _ => Err(plan(format!(
+                "in GRAPH_TABLE: {clause} needs a path whose {what} are rows of one table, so that '{var}' has one set of properties; here they are rows of {}. Return {list}(p) in COLUMNS instead, and unnest it",
+                tables.iter().map(|t| graph.spelled(t)).collect::<Vec<_>>().join(", ")
+            ))),
+        }
+        };
+        // A graph without vertex tables has its nodes' keys alone.
+        let vertex = match vertices.iter().all(Option::is_none) {
+            true => None,
+            false => Some(one(
+                vertices
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(|| "no vertex table".to_string()))
+                    .collect(),
+                "vertices",
+                &per.rows.vars[0],
+                "vertices",
+            )?),
+        };
+        let edge = match step {
+            true => Some(one(
+                edges.into_iter().collect(),
+                "edges",
+                &per.rows.vars[1],
+                "edges",
+            )?),
+            false => None,
+        };
+        Ok((vertex, edge))
+    }
+
+    /// The match `matched` of a pattern with `ONE ROW PER VERTEX` or `ONE ROW
+    /// PER STEP`, as that clause's rows (URSA-34): what [`rows_of_a_path`]
+    /// left to do.
+    ///
+    /// Each match is repeated once per vertex, or per step, of its path, by
+    /// unnesting the numbers 1 to that count. The clause's variables are
+    /// relations of their names, joined to the row by what the path's lists
+    /// hold at that number: a vertex by its key, an edge by its row in the
+    /// edge table. A path of no edges has one step, of its vertex alone; the
+    /// joins are left joins, so that step's edge and second vertex are NULL.
+    /// `COLUMNS` is then read from the match's hidden columns and the
+    /// variables' relations.
+    fn one_row_per(
+        &self,
+        matched: LogicalPlan,
+        per: PathRows,
+        (vertex, edge): (Option<String>, Option<String>),
+        graph: &PropertyGraph,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        use datafusion::logical_expr::JoinType;
+        let clause = per.rows.clause();
+        let step = per.rows.step();
+        // The result says which pattern was matched, as the match does.
+        let pattern = matched
+            .schema()
+            .metadata()
+            .get(provenance::PATTERN)
+            .cloned();
+        let key = |slot: usize| format!("{ROWS}key_{slot}");
+        let id = |slot: usize| format!("{ROWS}id_{slot}");
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let all = |plan: &LogicalPlanBuilder| -> Vec<Expr> {
+            plan.schema()
+                .iter()
+                .map(|(q, f)| Expr::Column(Column::new(q.cloned(), f.name())))
+                .collect()
+        };
+        // One row per vertex, or per step: a path of no edges has one step.
+        let mut out = LogicalPlanBuilder::from(matched);
+        let count = match step {
+            true => {
+                format!("greatest(coalesce(CAST(array_length(\"{ROWS}edges\") AS BIGINT), 0), 1)")
+            }
+            false => format!("coalesce(CAST(array_length(\"{ROWS}vertices\") AS BIGINT), 0)"),
+        };
+        let numbers = context
+            .sql_to_expr(
+                parse_sql_expr(&format!("range(1, {count} + 1)"))?,
+                out.schema(),
+            )?
+            .alias(format!("{ROWS}step"));
+        let mut columns = all(&out);
+        columns.push(numbers);
+        out = out.project(columns)?.unnest_column(format!("{ROWS}step"))?;
+        let mut keys = vec![format!("array_element(\"{ROWS}vertices\", \"{ROWS}step\")")];
+        if step {
+            keys.push(format!("array_element(\"{ROWS}edges\", \"{ROWS}step\")"));
+            keys.push(format!(
+                "array_element(\"{ROWS}vertices\", \"{ROWS}step\" + 1)"
+            ));
+        }
+        let mut columns = all(&out);
+        for (slot, sql) in keys.iter().enumerate() {
+            columns.push(
+                context
+                    .sql_to_expr(parse_sql_expr(sql)?, out.schema())?
+                    .alias(key(slot)),
+            );
+        }
+        out = out.project(columns)?;
+        for (slot, var) in per.rows.vars.iter().enumerate() {
+            // A variable is joined when a column reads it: its key and its
+            // place in the path are the step's own.
+            if !per.read[slot] {
+                continue;
+            }
+            let (relation, on) = match slot {
+                1 => {
+                    let table = graph
+                        .edge_tables
+                        .iter()
+                        .find(|e| Some(&e.name) == edge.as_ref())
+                        .expect("a variable's edge table");
+                    let properties = {
+                        let context: &dyn RelationPlannerContext = context;
+                        let schema_of = |table: &TableReference| -> Result<Arc<Schema>> {
+                            Ok(self.graph_source(graph, table, context)?.schema())
+                        };
+                        super::pattern::properties(&table.table, &table.labels(), &[], &schema_of)?
+                    };
+                    let relation = self.edge_rows(
+                        graph,
+                        &table.table,
+                        (&table.source, &table.destination),
+                        &properties,
+                        var,
+                        context,
+                    )?;
+                    (relation, super::edge_rows::EDGE_ROW.to_string())
+                }
+                _ => {
+                    // The vertex table's rows, as a pattern of one node has
+                    // them: its properties, and its key as paths give it.
+                    let node = super::pattern::Pattern {
+                        graph: graph.name.clone(),
+                        paths: vec![super::pattern::PathPattern {
+                            var: None,
+                            selector: super::pattern::Selector::All,
+                            mode: super::pattern::Mode::Walk,
+                            elements: vec![super::pattern::Element::Node(super::pattern::Spec {
+                                var: Some(var.clone()),
+                                labels: vertex.iter().cloned().collect(),
+                                condition: None,
+                            })],
+                        }],
+                        condition: None,
+                        columns: format!(
+                            "{v}.*, element_id({v}) AS {}",
+                            quoted(&id(slot)),
+                            v = quoted(var)
+                        ),
+                        rows: None,
+                    };
+                    let analysis = self.analyze(&node, graph, context)?;
+                    let relation = self.plan_match(&node, graph, &analysis, context)?;
+                    let relation = LogicalPlanBuilder::from(relation)
+                        .alias(var.as_str())?
+                        .build()?;
+                    (relation, id(slot))
+                }
+            };
+            let on = Expr::Column(Column::from_name(key(slot)))
+                .eq(Expr::Column(Column::new(Some(var.as_str()), on)));
+            out = out.join_on(relation, JoinType::Left, vec![on])?;
+        }
+        // COLUMNS, over the match's hidden columns and the variables' rows.
+        let schema = out.schema().clone();
+        let mut projection = Vec::new();
+        for item in &per.columns {
+            match item {
+                ast::SelectItem::UnnamedExpr(expr) => {
+                    projection.push(context.sql_to_expr(expr.clone(), &schema)?)
+                }
+                ast::SelectItem::ExprWithAlias { expr, alias } => projection.push(
+                    context
+                        .sql_to_expr(expr.clone(), &schema)?
+                        .alias(context.normalize_ident(alias.clone())),
+                ),
+                ast::SelectItem::QualifiedWildcard(
+                    ast::SelectItemQualifiedWildcardKind::ObjectName(name),
+                    _,
+                ) => {
+                    let var = context.normalize_ident(
+                        name.0
+                            .last()
+                            .and_then(|p| p.as_ident().cloned())
+                            .unwrap_or_else(|| ast::Ident::new(name.to_string())),
+                    );
+                    let before = projection.len();
+                    projection.extend(
+                        schema
+                            .iter()
+                            .filter(|(q, f)| {
+                                q.is_some_and(|q| q.table() == var)
+                                    && !f.name().starts_with("__ursa_")
+                            })
+                            .map(|(q, f)| Expr::Column(Column::new(q.cloned(), f.name()))),
+                    );
+                    if projection.len() == before {
+                        return Err(plan(format!(
+                            "in GRAPH_TABLE: COLUMNS ({var}.*) has no property to return with {clause}; list what to return, as COLUMNS ({var}.id)"
+                        )));
+                    }
+                }
+                other => {
+                    return Err(plan(format!(
+                        "in GRAPH_TABLE: COLUMNS takes expressions, as a.name AS name; got {other}"
+                    )))
+                }
+            }
+        }
+        let aggregate = |e: &Expr| {
+            TreeNode::exists(e, |e| Ok(matches!(e, Expr::AggregateFunction(_)))).unwrap_or(false)
+        };
+        if projection.iter().any(aggregate) {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: an aggregate in COLUMNS is over the edges of a path, as sum(e.amount) for -[e]->{{1,3}}, and not over a variable of {clause}, which is one vertex or edge in each row. To aggregate over the rows, aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)"
+            )));
+        }
+        let rows = out.project(projection)?.build()?;
+        match pattern {
+            Some(pattern) => Ok(LogicalPlan::Extension(Extension {
+                node: Arc::new(SchemaMetadataNode::try_new(
+                    Arc::new(rows),
+                    BTreeMap::from([(provenance::PATTERN.to_string(), pattern)]),
+                )?),
+            })),
+            None => Ok(rows),
+        }
     }
 
     fn first_argument_is_a_graph(
@@ -4402,6 +4721,369 @@ fn keep_paths(plan: LogicalPlan, kept: &[KeptPath]) -> Result<LogicalPlan> {
         )?;
     }
     plan.project(shown)?.build()
+}
+
+/// The columns [`rows_of_a_path`] adds to a pattern's `COLUMNS`, and those
+/// [`GraphRelationPlanner::one_row_per`] adds to the match: `__ursa_rows_…`.
+const ROWS: &str = "__ursa_rows_";
+
+/// What a pattern's `ONE ROW PER VERTEX` or `ONE ROW PER STEP` leaves to do
+/// once the pattern is matched (see [`rows_of_a_path`]).
+struct PathRows {
+    rows: super::pattern::Rows,
+    /// `COLUMNS` as written, with what it reads of the match replaced by the
+    /// hidden columns that hold it.
+    columns: Vec<ast::SelectItem>,
+    /// The pattern's nodes and edges alone, every one named: lowered to find
+    /// which tables the path's are rows of.
+    probe: super::pattern::Pattern,
+    /// The path's nodes and edges, by their names in `probe`.
+    nodes: Vec<String>,
+    edges: Vec<String>,
+    /// Per variable of the clause, whether `COLUMNS` reads a property of it.
+    read: Vec<bool>,
+}
+
+/// `pattern` without its `ONE ROW PER VERTEX` or `ONE ROW PER STEP`, if it
+/// has one, and what is left to do with its match (URSA-34).
+///
+/// The match is one row per match, as always, and returns the path's
+/// `vertices` and `edges` in hidden columns. `COLUMNS` is split: what reads
+/// the pattern's own variables (`a.name`, `path_length(p)`, `sum(k.amount)`)
+/// is computed by the match, in a hidden column each; what reads the clause's
+/// variables (`x.name`) is read after, from the rows
+/// [`GraphRelationPlanner::one_row_per`] joins to each vertex or step.
+/// `element_id(x)` is then the key or edge row the step holds, and
+/// `element_number(x)` the element's place in the path: vertices at 1, 3, 5
+/// and so on, the edges between them at 2, 4.
+fn rows_of_a_path(
+    pattern: &mut super::pattern::Pattern,
+    context: &dyn RelationPlannerContext,
+) -> Result<Option<PathRows>> {
+    use super::pattern::{Element, Mode, Selector, PATH_ELEMENT};
+    let Some(rows) = pattern.rows.take() else {
+        return Ok(None);
+    };
+    let clause = rows.clause();
+    for path in &pattern.paths {
+        let elements = path.elements.iter().map(|e| match e {
+            Element::Node(spec) | Element::Edge(spec, ..) => spec.var.as_ref(),
+        });
+        for var in elements.chain([path.var.as_ref()]).flatten() {
+            if rows.vars.contains(var) {
+                return Err(plan(format!(
+                    "in GRAPH_TABLE: {clause} names '{var}', which the pattern names too; give the row's variable a name of its own"
+                )));
+            }
+        }
+    }
+    let chosen = match &rows.path {
+        Some(name) => pattern
+            .paths
+            .iter()
+            .position(|p| p.var.as_ref() == Some(name))
+            .ok_or_else(|| {
+                plan(format!(
+                    "in GRAPH_TABLE: {clause} … IN ({name}) names no path of the pattern; name the path, as {name} = (a)-[e]->*(b)"
+                ))
+            })?,
+        None if pattern.paths.len() == 1 => 0,
+        None => {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: the pattern has several paths, so {clause} says which one's rows it gives: name the path, as p = (a)-[e]->*(b), and write IN (p) after the clause's variables"
+            )))
+        }
+    };
+    let quoted = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+    // The path's vertices and edges, as the match returns them. A path that
+    // is one node has no path variable to read them from.
+    let lists = match pattern.paths[chosen].elements.as_mut_slice() {
+        [Element::Node(node)] => {
+            let node = node.var.get_or_insert_with(|| format!("{PATH_ELEMENT}r0"));
+            vec![format!(
+                "make_array(element_id({})) AS \"{ROWS}vertices\"",
+                quoted(node)
+            )]
+        }
+        _ => {
+            let path = pattern.paths[chosen]
+                .var
+                .get_or_insert_with(|| format!("{ROWS}path"));
+            vec![
+                format!("vertices({}) AS \"{ROWS}vertices\"", quoted(path)),
+                format!("edges({}) AS \"{ROWS}edges\"", quoted(path)),
+            ]
+        }
+    };
+    // The pattern's nodes and edges alone, each with a name.
+    let mut probe = pattern.clone();
+    probe.condition = None;
+    probe.columns = "1".to_string();
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    let mut unnamed = 0;
+    for (i, path) in probe.paths.iter_mut().enumerate() {
+        path.var = None;
+        path.selector = Selector::All;
+        path.mode = Mode::Walk;
+        for element in &mut path.elements {
+            let (spec, names) = match element {
+                Element::Node(spec) => (spec, &mut nodes),
+                Element::Edge(spec, _, quantifier) => {
+                    *quantifier = None;
+                    (spec, &mut edges)
+                }
+            };
+            spec.condition = None;
+            let name = spec.var.get_or_insert_with(|| {
+                unnamed += 1;
+                format!("{PATH_ELEMENT}r{unnamed}")
+            });
+            if i == chosen {
+                names.push(name.clone());
+            }
+        }
+    }
+    if rows.step() && edges.is_empty() {
+        return Err(plan(
+            "in GRAPH_TABLE: ONE ROW PER STEP needs a path with an edge, as (a)-[e]->*(b); for a path that is one node, use ONE ROW PER VERTEX (x)"
+                .to_string(),
+        ));
+    }
+    let mut split = SplitColumns {
+        vars: &rows.vars,
+        clause,
+        context,
+        hidden: lists,
+        failed: None,
+    };
+    let mut columns = parse_select_items(&pattern.columns)?;
+    for item in &mut columns {
+        let (expr, unnamed) = match item {
+            ast::SelectItem::UnnamedExpr(expr) => (expr, true),
+            ast::SelectItem::ExprWithAlias { expr, .. } => (expr, false),
+            ast::SelectItem::QualifiedWildcard(
+                ast::SelectItemQualifiedWildcardKind::ObjectName(name),
+                _,
+            ) => {
+                // A variable of the pattern: the match returns its properties.
+                let of_rows = name
+                    .0
+                    .last()
+                    .and_then(|p| p.as_ident())
+                    .is_some_and(|ident| split.slot(ident).is_some());
+                if !of_rows {
+                    split.hidden.push(item.to_string());
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        // A property of a variable of the pattern, returned as it is: the
+        // match returns it, under its variable's name.
+        if unnamed && matches!(expr, ast::Expr::CompoundIdentifier(_)) && !split.reads_rows(expr) {
+            let property = expr.to_string();
+            if !split.hidden.contains(&property) {
+                split.hidden.push(property);
+            }
+            continue;
+        }
+        let written = expr.clone();
+        let _ = VisitMut::visit(expr, &mut split);
+        if let Some(error) = split.failed.take() {
+            return Err(error);
+        }
+        // A column is named as it would be without the clause.
+        if unnamed && *expr != written {
+            let alias = match &written {
+                ast::Expr::CompoundIdentifier(parts) => parts.last().cloned(),
+                _ => None,
+            };
+            *item = ast::SelectItem::ExprWithAlias {
+                expr: expr.clone(),
+                alias: alias.unwrap_or_else(|| ast::Ident::with_quote('"', written.to_string())),
+            };
+        }
+    }
+    // The clause's variables whose rows are read.
+    let mut read = vec![false; rows.vars.len()];
+    for item in &columns {
+        let mut mark = |ident: Option<&ast::Ident>| {
+            if let Some(slot) = ident.and_then(|ident| split.slot(ident)) {
+                read[slot] = true;
+            }
+        };
+        match item {
+            ast::SelectItem::QualifiedWildcard(
+                ast::SelectItemQualifiedWildcardKind::ObjectName(name),
+                _,
+            ) => mark(name.0.last().and_then(|p| p.as_ident())),
+            other => {
+                let _ = ast::visit_expressions(other, |e| {
+                    if let ast::Expr::CompoundIdentifier(parts) = e {
+                        mark(parts.first());
+                    }
+                    ControlFlow::<()>::Continue(())
+                });
+            }
+        }
+    }
+    let hidden = split.hidden;
+    pattern.columns = hidden.join(", ");
+    Ok(Some(PathRows {
+        rows,
+        columns,
+        probe,
+        nodes,
+        edges,
+        read,
+    }))
+}
+
+/// Splits a `COLUMNS` expression of a pattern with `ONE ROW PER VERTEX` or
+/// `ONE ROW PER STEP` (see [`rows_of_a_path`]): from the top, each part that
+/// reads none of the clause's variables becomes a hidden column of the
+/// match, named in its place; the clause's functions of its variables are
+/// then written out.
+struct SplitColumns<'a> {
+    /// The clause's variables.
+    vars: &'a [String],
+    clause: &'static str,
+    context: &'a dyn RelationPlannerContext,
+    /// The match's hidden columns, as `COLUMNS` items.
+    hidden: Vec<String>,
+    failed: Option<DataFusionError>,
+}
+
+impl SplitColumns<'_> {
+    /// Which of the clause's variables `ident` is.
+    fn slot(&self, ident: &ast::Ident) -> Option<usize> {
+        let name = self.context.normalize_ident(ident.clone());
+        self.vars.iter().position(|v| *v == name)
+    }
+
+    /// Whether `expr` reads one of the clause's variables.
+    fn reads_rows(&self, expr: &ast::Expr) -> bool {
+        ast::visit_expressions(expr, |e| {
+            let first = match e {
+                ast::Expr::Identifier(ident) => Some(ident),
+                ast::Expr::CompoundIdentifier(parts) => parts.first(),
+                _ => None,
+            };
+            match first.is_some_and(|ident| self.slot(ident).is_some()) {
+                true => ControlFlow::Break(()),
+                false => ControlFlow::Continue(()),
+            }
+        })
+        .is_break()
+    }
+
+    /// A function call's name, and which of the clause's variables its one
+    /// argument is, if it is one.
+    fn call(&self, expr: &ast::Expr) -> Option<(String, Option<usize>)> {
+        let ast::Expr::Function(function) = expr else {
+            return None;
+        };
+        let argument = match &function.args {
+            ast::FunctionArguments::List(list) => match list.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))] => {
+                    self.slot(ident)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        Some((function.name.to_string().to_lowercase(), argument))
+    }
+
+    fn fail(&mut self, message: String) -> ControlFlow<()> {
+        self.failed = Some(plan(format!("in GRAPH_TABLE: {message}")));
+        ControlFlow::Break(())
+    }
+}
+
+impl ast::VisitorMut for SplitColumns<'_> {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &mut ast::Expr) -> ControlFlow<()> {
+        let clause = self.clause;
+        if matches!(expr, ast::Expr::Identifier(ident) if ident.value.starts_with(ROWS)) {
+            return ControlFlow::Continue(());
+        }
+        let call = self.call(expr);
+        if let Some((name, None)) = &call {
+            if name == "element_number" {
+                return self.fail(format!(
+                    "element_number() takes a variable of {clause}, as element_number({}): its place in the path",
+                    self.vars[0]
+                ));
+            }
+        }
+        if self.reads_rows(expr) {
+            let refused = match (&*expr, call) {
+                (_, Some((name, _)))
+                    if !matches!(name.as_str(), "element_id" | "element_number")
+                        && super::path_search::FUNCTIONS
+                            .iter()
+                            .map(|(f, _)| *f)
+                            .chain([
+                                "same",
+                                "all_different",
+                                super::pattern::IS_LABELED,
+                                super::pattern::IS_SOURCE,
+                                super::pattern::IS_DESTINATION,
+                            ])
+                            .any(|f| f == name) =>
+                {
+                    Some(format!(
+                        "{name}() does not take a variable of {clause} yet; of such a variable there are its properties, element_id() and element_number()"
+                    ))
+                }
+                (
+                    ast::Expr::Subquery(_)
+                    | ast::Expr::Exists { .. }
+                    | ast::Expr::InSubquery { .. },
+                    _,
+                ) => Some(format!(
+                    "a subquery in COLUMNS cannot read a variable of {clause} yet; return what it needs as a column and use it outside the GRAPH_TABLE"
+                )),
+                _ => None,
+            };
+            return match refused {
+                Some(refused) => self.fail(refused),
+                None => ControlFlow::Continue(()),
+            };
+        }
+        // Read from the match alone: the match computes it.
+        if !matches!(expr, ast::Expr::Value(_)) {
+            let name = format!("{ROWS}c{}", self.hidden.len());
+            self.hidden.push(format!("{expr} AS \"{name}\""));
+            *expr = ast::Expr::Identifier(ast::Ident::with_quote('"', name));
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expr: &mut ast::Expr) -> ControlFlow<()> {
+        let step = format!("\"{ROWS}step\"");
+        let key = |slot: usize| format!("\"{ROWS}key_{slot}\"");
+        let written = match self.call(expr) {
+            Some((name, Some(slot))) if name == "element_id" => key(slot),
+            Some((name, Some(0))) if name == "element_number" => format!("(2 * {step} - 1)"),
+            Some((name, Some(slot))) if name == "element_number" => format!(
+                "(CASE WHEN {} IS NOT NULL THEN 2 * {step}{} END)",
+                key(slot),
+                if slot == 2 { " + 1" } else { "" }
+            ),
+            _ => return ControlFlow::Continue(()),
+        };
+        match parse_sql_expr(&written) {
+            Ok(written) => *expr = written,
+            Err(error) => {
+                self.failed = Some(error);
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// `pattern` with each path variable over several single edges, `p =

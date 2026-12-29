@@ -10,20 +10,6 @@
 # issue   the Linear issue it belongs to; "" when there is none that we know of
 
 [[gap]]
-id = "one-row-per-step"
-kind = "missing"
-issue = "URSA-34, item 4"
-title = "One row per step of a path"
-queries = ["IC14 v1"]
-expect = "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH p = ALL SHORTEST (a:person WHERE a.id = 2199023255787)-[k:knows]->*(b:person WHERE b.id = 2199023255767)
-  ONE ROW PER STEP (x, e, y)
-  COLUMNS (x.id AS src, y.id AS dst))
-"""
-
-[[gap]]
 id = "cheapest-path"
 kind = "missing"
 issue = "URSA-34, listed there as out of scope"

@@ -224,10 +224,14 @@ async fn keep_and_one_row_per_are_read_not_ignored() {
             "{clause}"
         );
     }
-    let message = err(&ctx, &knows(&format!("ONE ROW PER VERTEX (v) {columns}"))).await;
-    assert_contains(
-        &message,
-        "in GRAPH_TABLE: ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet",
+    // ONE ROW PER VERTEX is read too: a row for each end of every edge.
+    let vertices = format!(
+        "SELECT count(*) AS n FROM ({})",
+        knows(&format!("ONE ROW PER VERTEX (v) {columns}"))
+    );
+    assert_eq!(
+        ok(&ctx, &vertices).await,
+        ok(&ctx, "SELECT 2 * count(*) AS n FROM know").await
     );
 }
 

@@ -992,3 +992,210 @@ async fn aggregates_over_the_edges_of_a_path() {
         assert_contains(&err(&ctx, sql).await, expected);
     }
 }
+
+#[tokio::test]
+async fn one_row_per_vertex_and_step() {
+    let ctx = students().await;
+    // From David: no edge, 4->3, and 4->3->0. A step is a vertex, the edge
+    // from it and the vertex after; a path of no edges has one step, of its
+    // vertex alone. Vertices are numbered 1, 3, 5 and the edges between them
+    // 2, 4.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[k:knows]->{0,2}(b:person) \
+               ONE ROW PER STEP (x, e, y) COLUMNS (b.id AS b, path_length(p) AS n, x.name AS x, e.createdate, \
+               y.name AS y, element_number(x) AS nx, element_number(e) AS ne, element_number(y) AS ny, \
+               element_id(e) AS ie, element_id(y) AS iy)) ORDER BY b, nx";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "0|2|David|17|Peter|1|2|3|7|3",
+            "0|2|Peter|13|Daniel|3|4|5|3|0",
+            "3|1|David|17|Peter|1|2|3|7|3",
+            "4|0|David|||1||||"
+        ]
+    );
+    // Per vertex, with the match's own columns beside the vertex's.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[k:knows]->{0,2}(b:person) \
+               ONE ROW PER VERTEX (v) COLUMNS (b.id AS b, v.*, element_number(v) AS n, MATCHNUM() AS m, a.name)) \
+               ORDER BY b, n";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "0|4|David|1|3|David",
+            "0|3|Peter|3|3|David",
+            "0|0|Daniel|5|3|David",
+            "3|4|David|1|2|David",
+            "3|3|Peter|3|2|David",
+            "4|4|David|1|1|David"
+        ]
+    );
+    // COLUMNS (*), and COLUMNS left out, are the clause's variables.
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH ANY SHORTEST (a:person WHERE a.id = 4)-[k:knows]->*\
+               (b:person WHERE b.id = 0) ONE ROW PER STEP (x, e, y)) ORDER BY 1";
+    let all = ["3|Peter|3|0|13|0|Daniel", "4|David|4|3|17|3|Peter"];
+    assert_eq!(rows(&ctx, sql).await, all);
+    assert_eq!(
+        rows(&ctx, &sql.replace("(x, e, y))", "(x, e, y) COLUMNS (*))")).await,
+        all
+    );
+    // Single edges, without a path variable; expressions over both the
+    // pattern's variables and the step's.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4)-[k:knows]->(b:person)-[k2:knows]->(c:person) \
+               ONE ROW PER STEP (x, e, y) COLUMNS (c.name, x.name || '>' || y.name AS s, upper(a.name) || x.name AS u, \
+               k2.createdate + e.createdate AS d, 1 AS one, k.*)) ORDER BY 1, 2";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "Daniel|David>Peter|DAVIDDavid|30|1|4|3|17",
+            "Daniel|Peter>Daniel|DAVIDPeter|26|1|4|3|17"
+        ]
+    );
+    // One path of several, named by IN; an aggregate over the path's edges
+    // is the match's, the same in each of its rows.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)-[k:knows]->*(b:person), \
+               q = (b)-[s:studyat]->(c:school WHERE c.name = 'VU') ONE ROW PER STEP (x, e, y) IN (p) \
+               COLUMNS (b.name AS b, x.name AS x, e.createdate, sum(k.createdate) AS total)) ORDER BY 1, 3";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "Daniel|Peter|13|30",
+            "Daniel|David|17|30",
+            "Tavneet|Daniel|10|40",
+            "Tavneet|Peter|13|40",
+            "Tavneet|David|17|40"
+        ]
+    );
+    // A path that is one node has one vertex.
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4) ONE ROW PER VERTEX (v) \
+               COLUMNS (v.name, element_number(v) AS n))";
+    assert_eq!(rows(&ctx, sql).await, ["David|1"]);
+    // Beside a table it reads.
+    let sql = "SELECT s.name, g.* FROM student s, LATERAL GRAPH_TABLE (pg MATCH (a:person WHERE a.id = s.id)\
+               -[k:knows]->{1,1}(b:person) ONE ROW PER VERTEX (v) COLUMNS (v.name AS v, element_number(v) AS n)) g \
+               WHERE s.id = 4 ORDER BY n";
+    assert_eq!(rows(&ctx, sql).await, ["David|David|1", "David|Peter|3"]);
+    // The same rows as the path's lists, unnested: every vertex, and every
+    // edge (a path of no edges has a step without one).
+    let walks = "(pg MATCH p = (a:person)-[k:knows]-{0,3}(b:person)";
+    assert_eq!(
+        rows(&ctx, &format!("SELECT count(*), sum(n) FROM GRAPH_TABLE {walks} ONE ROW PER VERTEX (x) COLUMNS (x.id AS n))")).await,
+        rows(&ctx, &format!("SELECT sum(array_length(v)), CAST(sum(list_sum(v)) AS BIGINT) FROM GRAPH_TABLE {walks} COLUMNS (vertices(p) AS v))")).await,
+    );
+    assert_eq!(
+        rows(&ctx, &format!("SELECT count(*), sum(c), count(c) FROM GRAPH_TABLE {walks} ONE ROW PER STEP (x, e, y) COLUMNS (e.createdate AS c))")).await,
+        rows(&ctx, &format!("SELECT sum(greatest(n, 1)), sum(s), sum(n) FROM GRAPH_TABLE {walks} COLUMNS (sum(k.createdate) AS s, count(k.src) AS n))")).await,
+    );
+    // A graph without vertex tables: a vertex is its key.
+    ok(
+        &ctx,
+        "CREATE PROPERTY GRAPH bare EDGE TABLES (know SOURCE KEY (src) DESTINATION KEY (dst))",
+    )
+    .await;
+    let sql = "SELECT * FROM GRAPH_TABLE (bare MATCH (a WHERE a.id = 4)-[k]->{1,2}(b) ONE ROW PER STEP (x, e, y) \
+               COLUMNS (b.id AS b, x.*, e.createdate, y.id AS y, element_number(e) AS n)) ORDER BY b, n";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["0|4|17|3|2", "0|3|13|0|4", "3|4|17|3|2"]
+    );
+    // Keys of several columns.
+    ok(
+        &ctx,
+        "CREATE TABLE stop AS SELECT * FROM (VALUES ('a', 1, 'A1'), ('a', 2, 'A2'), ('b', 1, 'B1')) AS t(line, n, name);
+         CREATE TABLE ride AS SELECT * FROM (VALUES ('a', 1, 'a', 2, 5), ('a', 2, 'b', 1, 7)) AS t(l1, n1, l2, n2, minutes);
+         CREATE PROPERTY GRAPH net VERTEX TABLES (stop KEY (line, n))
+           EDGE TABLES (ride SOURCE KEY (l1, n1) REFERENCES stop (line, n)
+                             DESTINATION KEY (l2, n2) REFERENCES stop (line, n))",
+    )
+    .await;
+    let sql = "SELECT * FROM GRAPH_TABLE (net MATCH p = (a WHERE a.name = 'A1')-[h]->{0,2}(b) ONE ROW PER STEP (x, e, y) \
+               COLUMNS (b.name AS b, x.name AS x, e.minutes, y.name AS y, element_id(y) AS iy, element_number(e) AS n)) \
+               ORDER BY b, n";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        [
+            "A1|A1||||",
+            "A2|A1|5|A2|{line: a, n: 2}|2",
+            "B1|A1|5|A2|{line: a, n: 2}|2",
+            "B1|A2|7|B1|{line: b, n: 1}|4"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_row_per_says_what_it_needs() {
+    let ctx = students().await;
+    let knows = |rest: &str| {
+        format!("SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4)-[k:knows]->(b:person) {rest})")
+    };
+    for (sql, expected) in [
+        (
+            // The path's vertices are of two tables.
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)-[k:knows]->*(b:person)\
+             -[s:studyat]->(c:school) ONE ROW PER STEP (x, e, y) COLUMNS (x.name))"
+                .to_string(),
+            "in GRAPH_TABLE: ONE ROW PER STEP needs a path whose vertices are rows of one table, so that 'x' has \
+             one set of properties; here they are rows of school, student. Return vertices(p) in COLUMNS instead, \
+             and unnest it",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)-[k:knows]->*(b:person), \
+             q = (b)-[s:studyat]->(c:school) ONE ROW PER STEP (x, e, y) COLUMNS (x.name))"
+                .to_string(),
+            "in GRAPH_TABLE: the pattern has several paths, so ONE ROW PER STEP says which one's rows it gives: \
+             name the path, as p = (a)-[e]->*(b), and write IN (p) after the clause's variables",
+        ),
+        (
+            knows("ONE ROW PER STEP (x, e, y) IN (q) COLUMNS (x.id)"),
+            "in GRAPH_TABLE: ONE ROW PER STEP … IN (q) names no path of the pattern; name the path, as \
+             q = (a)-[e]->*(b)",
+        ),
+        (
+            knows("ONE ROW PER STEP (x, k, y) COLUMNS (x.name)"),
+            "in GRAPH_TABLE: ONE ROW PER STEP names 'k', which the pattern names too; give the row's variable a \
+             name of its own",
+        ),
+        (
+            knows("ONE ROW PER VERTEX (x, y) COLUMNS (x.id)"),
+            "in GRAPH_TABLE: ONE ROW PER VERTEX takes one variable, as ONE ROW PER VERTEX (x)",
+        ),
+        (
+            knows("ONE ROW PER STEP (x, y) COLUMNS (x.id)"),
+            "in GRAPH_TABLE: ONE ROW PER STEP takes three variables, a step's first vertex, its edge and its \
+             second vertex, as ONE ROW PER STEP (x, e, y)",
+        ),
+        (
+            knows("ONE ROW PER STEP x COLUMNS (x.id)"),
+            "in GRAPH_TABLE: ONE ROW PER STEP names its variables, as ONE ROW PER STEP (x, e, y); found 'x'",
+        ),
+        (
+            knows("ONE ROW PER VERTEX (x) COLUMNS (element_number(a))"),
+            "in GRAPH_TABLE: element_number() takes a variable of ONE ROW PER VERTEX, as element_number(x): its \
+             place in the path",
+        ),
+        (
+            knows("ONE ROW PER VERTEX (x) COLUMNS (count(x.id))"),
+            "in GRAPH_TABLE: an aggregate in COLUMNS is over the edges of a path, as sum(e.amount) for \
+             -[e]->{1,3}, and not over a variable of ONE ROW PER VERTEX, which is one vertex or edge in each row. \
+             To aggregate over the rows, aggregate outside: SELECT count(*) FROM GRAPH_TABLE (…)",
+        ),
+        (
+            knows("ONE ROW PER STEP (x, e, y) COLUMNS (vertices(x))"),
+            "in GRAPH_TABLE: vertices() does not take a variable of ONE ROW PER STEP yet; of such a variable \
+             there are its properties, element_id() and element_number()",
+        ),
+        (
+            knows("ONE ROW PER VERTEX (x) COLUMNS (z.id)"),
+            "in GRAPH_TABLE: 'z' is not a variable of the pattern",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4) ONE ROW PER STEP (v, e, w) COLUMNS (v.name))"
+                .to_string(),
+            "in GRAPH_TABLE: ONE ROW PER STEP needs a path with an edge, as (a)-[e]->*(b); for a path that is \
+             one node, use ONE ROW PER VERTEX (x)",
+        ),
+    ] {
+        let message = err(&ctx, &sql).await;
+        assert!(message.contains(expected), "{sql}\n{message}");
+    }
+}

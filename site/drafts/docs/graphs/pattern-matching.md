@@ -60,7 +60,7 @@ GRAPH_TABLE ( graph
   MATCH path [, path …]
   [KEEP selector]
   [WHERE condition]
-  [ONE ROW PER MATCH]
+  [ONE ROW PER MATCH | ONE ROW PER VERTEX (x) [IN (p)] | ONE ROW PER STEP (x, e, y) [IN (p)]]
   [COLUMNS ( expression [AS name], … ) | COLUMNS (*)] )
 
 path := node (edge node)*
@@ -327,6 +327,35 @@ SELECT * FROM GRAPH_TABLE (karate
 
 Any aggregate function works (`sum(e.amount)` is a path's cost, `array_agg(e.kind)` its edges' kinds), in an expression too, and it reads that one edge's properties. A path of no edges has none to aggregate: its `count` is 0 and its other aggregates are NULL. An aggregate over the matches themselves goes outside, as `SELECT count(*) FROM GRAPH_TABLE (…)`.
 
+### One row per vertex or step
+
+A match is one row, and its path a list in it. `ONE ROW PER STEP (x, e, y)`, after the pattern and its `WHERE`, gives a row for each step of the path instead: a vertex `x`, the edge `e` followed from it, and the vertex `y` it leads to, in the path's direction. `ONE ROW PER VERTEX (x)` gives a row for each vertex. The names are yours, and `COLUMNS` reads them like the pattern's variables:
+
+```sql
+SELECT * FROM GRAPH_TABLE (karate
+  MATCH ANY SHORTEST (a WHERE a.id = 16)-[e]-*(b WHERE b.id = 26)
+  ONE ROW PER STEP (x, tie, y)
+  COLUMNS (element_number(tie) AS place, x.id AS member, y.id AS next_member, y.club)
+) ORDER BY place;
+```
+
+```text
+┌───────┬────────┬─────────────┬─────────┐
+│ place │ member │ next_member │  club   │
+│ Int64 │ Int64  │    Int64    │  Utf8   │
+├───────┼────────┼─────────────┼─────────┤
+│     2 │     16 │           5 │ Mr. Hi  │
+│     4 │      5 │           0 │ Mr. Hi  │
+│     6 │      0 │           8 │ Mr. Hi  │
+│     8 │      8 │          33 │ Officer │
+│    10 │     33 │          26 │ Officer │
+└───────┴────────┴─────────────┴─────────┘
+```
+
+`element_number(x)` is the element's place in the path: the vertices are 1, 3, 5 and so on, and the edges between them 2, 4. `element_id(x)` is the vertex's key, or the edge's row in its table. `COLUMNS` still reads the pattern's own variables and paths (`a.id`, `path_length(p)`, `sum(e.amount)`), which are the same in every row of one match, and `MATCHNUM()` says which match a row belongs to. `COLUMNS (*)`, or no `COLUMNS`, returns the properties of the clause's variables.
+
+A path of no edges has one step: its vertex, with a NULL edge and a NULL second vertex. When the `MATCH` has several paths, `IN (p)` after the variables names the one to give the rows of. The path's vertices must be rows of one table, and for `ONE ROW PER STEP` its edges too, so that each variable has one set of properties.
+
 ### How many paths
 
 A `count(*)` of the walks of a quantified edge, alone or grouped by `path_length(p)` or by the key of one end, counts them without holding any, so `ursa.max_paths` does not limit it; a count too large for a `BIGINT` is an error. Any other path search holds its paths in memory, and stops with an error once it holds more than `ursa.max_paths` (10,000,000 unless `SET`; `0` for no limit). The error names the setting and what to do:
@@ -411,7 +440,7 @@ These are refused with a message:
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
 - a quantified edge between two vertex tables, and a quantified edge (or the edge of a path with a variable, selector or mode) that can be a row of several edge tables: give it a label;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
-- `ONE ROW PER VERTEX` and `ONE ROW PER STEP`: return `vertices(p)` or `edges(p)` and `unnest` them;
+- `ONE ROW PER VERTEX` or `ONE ROW PER STEP` over a path whose vertices or edges are rows of several tables (return `vertices(p)` or `edges(p)` and `unnest` them), and `IN` with several paths;
 - a pattern that reads a table before it in the `FROM` without `LATERAL` (see above);
 - `SAME` and `ALL_DIFFERENT` on edges.
 

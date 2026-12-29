@@ -199,7 +199,7 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | A `GRAPH_TABLE` without `COLUMNS` | DuckPGQ on DuckDB 2.0 returns the properties of the named nodes | The properties of the named nodes and edges, as `COLUMNS (*)` returns them |
 | `vertices(p)`, and the vertices in `element_id(p)` | Each vertex's `rowid` | Each node's key, as `element_id(a)` is; `edges(p)` is the edges' rows in both |
 | `KEY (a, b)` on a vertex or edge table | Keys of several columns | Not supported yet |
-| `ONE ROW PER VERTEX` or `ONE ROW PER STEP` | Supported by the standard | Not supported yet |
+| `ONE ROW PER VERTEX` or `ONE ROW PER STEP` | Supported by the standard | Supported, with `element_number()`, over a path whose vertices are rows of one table (and its edges, for steps) |
 | `KEEP` over a pattern of several paths, a selector on a path of several edges | Supported by the standard | Supported (a path mode on a path of several edges is not yet) |
 | A quantified edge that can be a row of several edge tables | Supported | Refused: give the edge a label |
 | `element_id(e)` of an edge read by a join | Supported | Only the edges of a searched path have one yet |

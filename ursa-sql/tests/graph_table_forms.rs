@@ -472,10 +472,10 @@ async fn path_features_not_supported_yet_say_what_to_write() {
         ),
         (
             "p = (a:Person WHERE a.id = 0)-[k:knows]->{1,2}(b:Person) \
-             ONE ROW PER STEP (v1, e, v2) COLUMNS (v1.id)"
+             ONE ROW PER STEP (v1, e) COLUMNS (v1.id)"
                 .to_string(),
-            "in GRAPH_TABLE: ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet; \
-             return vertices(p) or edges(p) in COLUMNS and unnest them",
+            "in GRAPH_TABLE: ONE ROW PER STEP takes three variables, a step's first vertex, its \
+             edge and its second vertex, as ONE ROW PER STEP (x, e, y)",
         ),
         (
             "(a:Person {name: 'Daniel'}) COLUMNS (a.id)".to_string(),
