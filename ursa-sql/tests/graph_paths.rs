@@ -1271,6 +1271,20 @@ async fn a_repeated_edge_over_several_edge_tables() {
     // Repeated forwards, it ends after one edge: a school studies nowhere.
     let sql = "SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:person)-[s:studyat]->{1,2}(b) COLUMNS (a.id))";
     assert_eq!(rows(&ctx, sql).await, ["5"]);
+    // A condition in the edge is of each table's rows. A property that a
+    // table lacks is NULL there, so this one keeps edges of know alone, and
+    // gives what the edge gives with that label.
+    let any = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 0)-[e WHERE e.createdate > 11]->{1,2}(b) \
+               COLUMNS (b.name, b.id)) ORDER BY 1";
+    assert_eq!(rows(&ctx, any).await, ["Daniel|0", "Peter|3"]);
+    assert_eq!(
+        rows(&ctx, any).await,
+        rows(&ctx, &any.replace("[e WHERE", "[e:know WHERE")).await
+    );
+    // One that holds for rows of both tables.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 0)\
+               -[e WHERE e.createdate IN (10, 14) OR e.schoolid = 1]->{1,3}(b) COLUMNS (b.name, b.id)) ORDER BY 1, 2";
+    assert_eq!(rows(&ctx, sql).await, ["Gabor|2", "Tavneet|1", "UVA|1"]);
     // What reads the path's own nodes and edges is refused for now.
     let knows = |rest: &str| {
         format!("SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[e{rest})")
@@ -1287,9 +1301,14 @@ async fn a_repeated_edge_over_several_edge_tables() {
              are not read yet",
         ),
         (
-            knows(" WHERE e.src = 1]->{1,2}(b) COLUMNS (b.name)"),
-            "in GRAPH_TABLE: a condition in a repeated edge over several edge tables (know, studyat) is not \
-             supported yet",
+            knows(" WHERE e.createdate > a.id]->{1,2}(b) COLUMNS (b.name)"),
+            "in GRAPH_TABLE: the condition in a repeated edge over several edge tables (know, studyat) reads \
+             a.id; it can read the edge's own properties only",
+        ),
+        (
+            knows(" WHERE e.weight > 1]->{1,2}(b) COLUMNS (b.name)"),
+            "in GRAPH_TABLE: the condition in a repeated edge over several edge tables (know, studyat) reads \
+             'weight', which none of them has",
         ),
     ] {
         let message = err(&ctx, &sql).await;

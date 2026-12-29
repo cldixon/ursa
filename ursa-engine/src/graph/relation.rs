@@ -4781,7 +4781,7 @@ impl GraphFunctions {
         &self,
         mut pattern: super::pattern::Pattern,
         graph: Arc<PropertyGraph>,
-        context: &dyn RelationPlannerContext,
+        context: &mut dyn RelationPlannerContext,
     ) -> Result<(super::pattern::Pattern, Arc<PropertyGraph>, Unions)> {
         use super::pattern::{Element, Mode, PathPattern, Selector, Spec, ANY_LABEL, PATH_ELEMENT};
         use datafusion::logical_expr::{binary_expr, lit, Operator};
@@ -4930,13 +4930,37 @@ impl GraphFunctions {
                             .join(", ")
                     ),
                 };
-                if spec.condition.is_some() {
-                    return Err(plan(format!(
-                        "in GRAPH_TABLE: a condition in a repeated edge over {shown} is not supported yet; filter the tables in views and define the graph over them"
-                    )));
-                }
+                // Its condition is of each edge table's rows: it reads the
+                // edge alone, and a property a table lacks is NULL there.
+                let condition = match &spec.condition {
+                    None => None,
+                    Some(condition) => {
+                        let parsed = parse_sql_expr(condition)?;
+                        let mut other = None;
+                        let _ = ast::visit_expressions(&parsed, |e| {
+                            if let ast::Expr::CompoundIdentifier(parts) = e {
+                                let first = context.normalize_ident(parts[0].clone());
+                                if spec.var.as_deref() != Some(first.as_str()) || parts.len() != 2 {
+                                    other = Some(e.to_string());
+                                }
+                            }
+                            ControlFlow::<()>::Continue(())
+                        });
+                        if let Some(other) = other {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the condition in a repeated edge over {shown} reads {other}; it can read the edge's own properties only, as e.since > 2020"
+                            )));
+                        }
+                        Some((condition.clone(), parsed))
+                    }
+                };
+                let label = match &condition {
+                    Some((text, _)) => format!("{} WHERE {text}", names.join("|")),
+                    None => names.join("|"),
+                };
+                let made_key: Vec<String> = names.iter().cloned().chain([label.clone()]).collect();
                 // The union of the tables, and of their vertex tables' keys.
-                let (nodes_name, edges_name, vertices) = match made.get(&names) {
+                let (nodes_name, edges_name, vertices) = match made.get(&made_key) {
                     Some(made) => made.clone(),
                     None => {
                         let mut vertices: Vec<&VertexTable> = Vec::new();
@@ -4967,7 +4991,9 @@ impl GraphFunctions {
                         let number = UNION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let nodes_name = format!("__ursa_union_nodes_{number}");
                         let edges_name = format!("__ursa_union_edges_{number}");
-                        let scan = |table: &TableReference| -> Result<LogicalPlanBuilder> {
+                        let scan = |context: &dyn RelationPlannerContext,
+                                    table: &TableReference|
+                         -> Result<LogicalPlanBuilder> {
                             LogicalPlanBuilder::scan(
                                 table.clone(),
                                 self.graph_source(&graph, table, context)?,
@@ -4979,7 +5005,7 @@ impl GraphFunctions {
                         };
                         let mut nodes: Option<LogicalPlanBuilder> = None;
                         for v in &vertices {
-                            let keys = scan(&v.table)?.project(vec![tagged(
+                            let keys = scan(&*context, &v.table)?.project(vec![tagged(
                                 tag(v),
                                 column(&v.table, &v.key),
                             )
@@ -4990,8 +5016,37 @@ impl GraphFunctions {
                             });
                         }
                         let mut rows: Option<LogicalPlanBuilder> = None;
+                        let mut read: BTreeMap<String, bool> = BTreeMap::new();
                         for (edge, (source, destination)) in tables.iter().zip(&ends) {
-                            let ends = scan(&edge.table)?.project(vec![
+                            let mut rows_of = scan(&*context, &edge.table)?;
+                            if let Some((_, parsed)) = &condition {
+                                let mut of_table = parsed.clone();
+                                let schema = rows_of.schema().clone();
+                                let mut failed = None;
+                                let _ = ast::visit_expressions_mut(&mut of_table, |e| {
+                                    if let ast::Expr::CompoundIdentifier(parts) = e {
+                                        let property = context.normalize_ident(parts[1].clone());
+                                        let has =
+                                            schema.fields().iter().any(|f| f.name() == &property);
+                                        *read.entry(property.clone()).or_default() |= has;
+                                        let text = match has {
+                                            true => quoted(&property),
+                                            false => "NULL".to_string(),
+                                        };
+                                        match parse_sql_expr(&text) {
+                                            Ok(column) => *e = column,
+                                            Err(error) => failed = Some(error),
+                                        }
+                                    }
+                                    ControlFlow::<()>::Continue(())
+                                });
+                                if let Some(error) = failed {
+                                    return Err(error);
+                                }
+                                let kept = context.sql_to_expr(of_table, &schema)?;
+                                rows_of = rows_of.filter(kept)?;
+                            }
+                            let ends = rows_of.project(vec![
                                 tagged(tag(source), column(&edge.table, &edge.source)).alias("src"),
                                 tagged(tag(destination), column(&edge.table, &edge.destination))
                                     .alias("dst"),
@@ -5000,6 +5055,11 @@ impl GraphFunctions {
                                 Some(rows) => rows.union(ends.build()?)?,
                                 None => ends,
                             });
+                        }
+                        if let Some((property, _)) = read.iter().find(|(_, has)| !**has) {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the condition in a repeated edge over {shown} reads '{property}', which none of them has"
+                            )));
                         }
                         for (name, plan) in [(&nodes_name, nodes), (&edges_name, rows)] {
                             let plan = plan.expect("several tables").build()?;
@@ -5017,7 +5077,7 @@ impl GraphFunctions {
                         });
                         extended.edge_tables.push(super::EdgeTable {
                             // What the result's pattern says the edge is.
-                            name: names.join("|"),
+                            name: label.clone(),
                             table: TableReference::bare(edges_name.clone()),
                             source: "src".to_string(),
                             destination: "dst".to_string(),
@@ -5029,10 +5089,10 @@ impl GraphFunctions {
                         });
                         let vertices: Vec<VertexTable> = vertices.into_iter().cloned().collect();
                         made.insert(
-                            names.clone(),
-                            (nodes_name.clone(), names.join("|"), vertices.clone()),
+                            made_key,
+                            (nodes_name.clone(), label.clone(), vertices.clone()),
                         );
-                        (nodes_name, names.join("|"), vertices)
+                        (nodes_name, label, vertices)
                     }
                 };
                 let vertices: Vec<&VertexTable> = vertices.iter().collect();
