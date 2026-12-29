@@ -22,15 +22,3 @@ SELECT * FROM GRAPH_TABLE (trust
   COLUMNS (vertices(p) AS people))
 """
 
-[[gap]]
-id = "repeat-over-two-edge-tables"
-kind = "missing"
-issue = "GitHub 412 in tests/conformance/known_differences.toml (multi/10)"
-title = "A quantified edge that may be either of two edge labels"
-queries = ["IC12"]
-expect = "it cannot repeat"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH ANY SHORTEST (t:tag)-[:has_type|subclass_of]->+(c:tagclass WHERE c.name = 'Monarch')
-  COLUMNS (t.id))
-"""

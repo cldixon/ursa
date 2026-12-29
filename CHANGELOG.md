@@ -42,6 +42,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **A repeated edge over several edge tables in `GRAPH_TABLE`** (URSA-225). A
+  quantified edge, or the edge of a path with a selector or a mode, that can
+  be a row of several edge tables is searched over them together:
+  `ANY SHORTEST (t:tag)-[:has_type|subclass_of]->+(c:tagclass)`, or
+  `(a:person)-[e]->{1,2}(b)` without a label. Before, it was refused with
+  "a path search runs over one edge table for now". Each step may follow any
+  of the tables, and nodes of different vertex tables stay apart when their
+  keys are equal. `path_length(p)` and the nodes at the two ends are read;
+  `vertices(p)`, `edges(p)`, `element_id(p)`, the edge's properties and a
+  condition in the edge are refused for now, as is a vertex table with a key
+  of several columns. Each edge table must name its vertex tables with
+  `REFERENCES`. A quantified or undirected edge of one edge table that joins
+  two vertex tables, `(a:person)-[:studies_at]-{2,2}(b:person)`, is searched
+  the same way; before, it was refused with "it cannot repeat".
 - **`ONE ROW PER VERTEX` and `ONE ROW PER STEP` in `GRAPH_TABLE`** (URSA-34).
   After the pattern, `ONE ROW PER STEP (x, e, y)` returns a row for each step
   of a match's path in place of one row for the match: a vertex, the edge

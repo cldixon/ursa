@@ -352,10 +352,6 @@ async fn refusals() {
             "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[s:studyat]->{1,2}(b) COLUMNS (a.id))",
-            "joins two vertex tables (student and school)",
-        ),
-        (
             "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->{1,2}(b) COLUMNS (path_length(a)))",
             "path_length() takes a path variable",
         ),
@@ -1193,6 +1189,107 @@ async fn one_row_per_says_what_it_needs() {
                 .to_string(),
             "in GRAPH_TABLE: ONE ROW PER STEP needs a path with an edge, as (a)-[e]->*(b); for a path that is \
              one node, use ONE ROW PER VERTEX (x)",
+        ),
+    ] {
+        let message = err(&ctx, &sql).await;
+        assert!(message.contains(expected), "{sql}\n{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_edge_over_several_edge_tables() {
+    let ctx = students().await;
+    // A person's id and a school's can be equal (0 and 1 are both), and are
+    // never taken for one node: from David, the people he reaches by `knows`
+    // and the schools any of them study at.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[e]->{1,2}(b) \
+               COLUMNS (element_id(b) AS b, b.name, path_length(p) AS n)) ORDER BY 1, 3";
+    assert_eq!(
+        rows(&ctx, sql).await,
+        ["0|Daniel|2", "1|UVA|1", "1|UVA|2", "3|Peter|1"]
+    );
+    // With a selector, to a node of another table than the first.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST (a:person WHERE a.id = 4)\
+               -[:knows|studyat]->+(b:school) COLUMNS (b.name, path_length(p) AS n)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["UVA|1", "VU|3"]);
+    // The same matches as the edge written out once per repeat, which is
+    // planned per combination of tables: forwards and either way, beside
+    // another edge, and from every node.
+    for (edge, node) in [
+        ("->", "(a:person WHERE a.id = 4)"),
+        ("-", "(a:person WHERE a.id = 4)"),
+        ("->", "(a)"),
+        ("-", "(a:school)"),
+    ] {
+        let arrow = |var: &str| match edge {
+            "->" => format!("-[{var}]->"),
+            _ => format!("-[{var}]-"),
+        };
+        let query = |middle: &str| {
+            format!(
+                "SELECT a, b, c, count(*) FROM GRAPH_TABLE (pg MATCH {node}{middle}(b)<-[s:studyat]-(c) \
+                 COLUMNS (element_id(a) AS a, b.name AS b, c.id AS c)) GROUP BY ALL ORDER BY ALL"
+            )
+        };
+        let one = arrow("e1");
+        let two = format!("{}(m1){}", arrow("e1"), arrow("e2"));
+        let three = format!("{}(m1){}(m2){}", arrow("e1"), arrow("e2"), arrow("e3"));
+        let mut matches = 0;
+        for (quantifier, middle) in [("{1,1}", &one), ("{2,2}", &two), ("{3,3}", &three)] {
+            let repeated = format!("{}{quantifier}", arrow("e"));
+            let got = rows(&ctx, &query(&repeated)).await;
+            matches += got.len();
+            // Written out, a pattern no tables fit is an error; repeated,
+            // it has no match.
+            match run(&ctx, &query(middle)).await {
+                Ok(_) => assert_eq!(got, rows(&ctx, &query(middle)).await, "{node}{repeated}"),
+                Err(e) => {
+                    let message = ursa_engine::user_message(&e);
+                    assert!(
+                        message.contains("no combination of the tables"),
+                        "{message}"
+                    );
+                    assert!(got.is_empty(), "{node}{repeated}");
+                }
+            }
+        }
+        assert!(matches > 0, "{node}{edge}");
+    }
+    // One edge table between two vertex tables, either way and repeated:
+    // people who study where David does, by their school.
+    let sql =
+        "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4)-[:studyat]-{2,2}(b:person) \
+               COLUMNS (b.name)) ORDER BY 1";
+    let written = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 4)-[:studyat]->(s)<-[:studyat]-(b:person) \
+                   COLUMNS (b.name)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["David", "Gabor", "Peter"]);
+    assert_eq!(rows(&ctx, sql).await, rows(&ctx, written).await);
+    // No edge at all: the node itself, whichever table it is of.
+    let sql = "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person WHERE a.id = 1)-[:studyat]->{0,1}(b) \
+               COLUMNS (b.name)) ORDER BY 1";
+    assert_eq!(rows(&ctx, sql).await, ["Tavneet", "VU"]);
+    // Repeated forwards, it ends after one edge: a school studies nowhere.
+    let sql = "SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:person)-[s:studyat]->{1,2}(b) COLUMNS (a.id))";
+    assert_eq!(rows(&ctx, sql).await, ["5"]);
+    // What reads the path's own nodes and edges is refused for now.
+    let knows = |rest: &str| {
+        format!("SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 4)-[e{rest})")
+    };
+    for (sql, expected) in [
+        (
+            knows("]->{1,2}(b) COLUMNS (vertices(p))"),
+            "in GRAPH_TABLE: vertices(p) is not available yet for a repeated edge over several edge tables \
+             (know, studyat); path_length() is, and so are the nodes at its two ends",
+        ),
+        (
+            knows("]->{1,2}(b) COLUMNS (sum(e.createdate))"),
+            "in GRAPH_TABLE: edge 'e' is repeated over several edge tables (know, studyat), so its properties \
+             are not read yet",
+        ),
+        (
+            knows(" WHERE e.src = 1]->{1,2}(b) COLUMNS (b.name)"),
+            "in GRAPH_TABLE: a condition in a repeated edge over several edge tables (know, studyat) is not \
+             supported yet",
         ),
     ] {
         let message = err(&ctx, &sql).await;

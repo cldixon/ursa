@@ -477,15 +477,22 @@ async fn too_many_combinations_and_searches_over_several_edge_tables_are_refused
          -[e:knows]-> (variables over several tables: a (2), b (2), c (2), d (2), e (2), f (2), \
          g (2)) (#412)",
     );
-    assert_contains(
-        &err(
+    // A quantified edge over both edge tables is searched over them together
+    // (URSA-225): from Daniel, three people, the school of each and his own.
+    assert_eq!(
+        value(
             &ctx,
-            &pg("(a:Person)-[e]->{1,2}(b) COLUMNS (element_id(b)))"),
+            &pg("(a:Person WHERE a.id = 0)-[e]->{1,2}(b) COLUMNS (element_id(b)))")
+                .replace("SELECT *", "SELECT count(*)")
         )
         .await,
-        "in GRAPH_TABLE: edge 'e' is quantified or in a searched path, and it can be an edge of \
-         know or studyat; a path search runs over one edge table for now, so give it a label, \
-         as -[e:know]->* (#412)",
+        value(
+            &ctx,
+            "SELECT (SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:Person WHERE a.id = 0)-[e]->(b) \
+             COLUMNS (element_id(b)))) + (SELECT count(*) FROM GRAPH_TABLE (pg MATCH \
+             (a:Person WHERE a.id = 0)-[e]->(m)-[f]->(b) COLUMNS (element_id(b))))"
+        )
+        .await,
     );
     // A quantified edge of one table, between unlabelled nodes, still runs.
     assert_eq!(

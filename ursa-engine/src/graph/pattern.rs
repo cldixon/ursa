@@ -94,6 +94,11 @@ pub const FUNCTION: &str = "graph_table";
 /// every message.
 pub const PATH_ELEMENT: &str = "__ursa_path_";
 
+/// The prefix of the name the planner gives the node at an end of an edge
+/// searched over several edge tables (URSA-225): `__ursa_union_<n>_<node>`,
+/// for the node written there. It is unnamed in every message.
+pub const UNION_END: &str = "__ursa_union_";
+
 /// Undirected edges allowed in one pattern: each doubles the query's branches.
 const MAX_UNDIRECTED: usize = 3;
 
@@ -2620,6 +2625,11 @@ fn lower_one(
     // What the result says about its columns (`provenance`): the named
     // variables, and the pattern's edges.
     let named = |var: &str| {
+        // A union's node says the node it stands for.
+        if let Some(rest) = var.strip_prefix(UNION_END) {
+            let written = rest.split_once('_').map(|(_, written)| written)?;
+            return (!written.starts_with("__ursa_")).then(|| written.to_string());
+        }
         (!var.starts_with("__ursa_") || var.starts_with(PATH_ELEMENT)).then(|| var.to_string())
     };
     let mut variables: Vec<Variable> = order
