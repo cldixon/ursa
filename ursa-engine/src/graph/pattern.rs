@@ -2180,7 +2180,7 @@ fn lower_one(
         }
         if whole && edges.len() > 1 {
             return pattern_err(
-                "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet; a path with a mode must be one edge between two nodes for now, as p = TRAIL (a)-[e]->*(b). A path variable and ANY/ALL SHORTEST go on a path of several edges",
+                "a path mode (TRAIL, SIMPLE or ACYCLIC) with a selector over a path of several edges is not supported yet: write the mode without ANY or ALL SHORTEST, as p = TRAIL (a)-[e]->*(b)-[f]->(c), or the selector without the mode. Both go together on a path that is one edge between two nodes",
             );
         }
         if whole && edges.is_empty() {

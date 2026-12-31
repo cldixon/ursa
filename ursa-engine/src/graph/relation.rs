@@ -4654,9 +4654,9 @@ fn paths_of_several_edges(
                     Mode::Acyclic => modes.push(distinct(&vertices)),
                     // The first may be the last, and nowhere else.
                     _ => {
-                        let rest = format!("array_slice({vertices}, 2, array_length({vertices}))");
-                        let inside =
-                            format!("array_slice({vertices}, 2, array_length({vertices}) - 1)");
+                        let length = format!("CAST(array_length({vertices}) AS BIGINT)");
+                        let rest = format!("array_slice({vertices}, 2, {length})");
+                        let inside = format!("array_slice({vertices}, 2, {length} - 1)");
                         modes.push(format!(
                             "({} AND NOT coalesce(array_has({inside}, array_element({vertices}, 1)), false))",
                             distinct(&rest)

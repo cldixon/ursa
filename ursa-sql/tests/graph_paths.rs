@@ -348,8 +348,8 @@ async fn refusals() {
             "has no upper bound, so its walks are endless",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH p = TRAIL (a:person)-[k:knows]->{1,2}(b)-[:knows]->(c) COLUMNS (a.id))",
-            "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet",
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ANY SHORTEST TRAIL (a:person)-[k:knows]->{1,2}(b)-[:knows]->(c) COLUMNS (a.id))",
+            "a path mode (TRAIL, SIMPLE or ACYCLIC) with a selector over a path of several edges is not supported yet",
         ),
         (
             "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows]->{1,2}(b) COLUMNS (path_length(a)))",
@@ -740,8 +740,13 @@ async fn a_path_variable_over_several_single_edges() {
             "'b' names a path and another variable",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ACYCLIC (a:person)-[:knows]->(b)-[:knows]->(c) COLUMNS (a.id))",
-            "a path mode (TRAIL, SIMPLE or ACYCLIC) over a path of several edges is not supported yet",
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ACYCLIC (a:person)-[:knows]->(b)-[:studyat]->(c) COLUMNS (a.id))",
+            "ACYCLIC over a path of several edges needs its nodes to be of one vertex table for now",
+        ),
+        (
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = TRAIL (a:person)-[]->(b)-[:knows]->(c) COLUMNS (a.id))",
+            "TRAIL over a path of several edges needs each edge to be of one edge table, and one of them can be \
+             of know, studyat; give it one label",
         ),
     ] {
         assert_contains(&err(&ctx, sql).await, expected);
@@ -1328,4 +1333,77 @@ async fn a_repeated_edge_over_several_edge_tables() {
         let message = err(&ctx, &sql).await;
         assert!(message.contains(expected), "{sql}\n{message}");
     }
+}
+
+/// A path mode over a path of several edges (URSA-34): each searched part has
+/// the mode, and the whole path too. The walks, with the mode's rule applied
+/// outside the pattern, are the same paths.
+#[tokio::test]
+async fn a_path_mode_over_several_edges() {
+    let ctx = students().await;
+    let paths = |mode: &str, pattern: &str, kept: &str| {
+        format!(
+            "SELECT * FROM (SELECT * FROM GRAPH_TABLE (pg MATCH p = {mode} (a:person WHERE a.id = 0){pattern} \
+             COLUMNS (vertices(p) AS v, edges(p) AS e))) WHERE {kept} ORDER BY 1, 2"
+        )
+    };
+    let all_distinct =
+        |list: &str| format!("array_length(array_distinct({list})) = array_length({list})");
+    let simple = format!(
+        "({} OR (v[1] = v[-1] AND {}))",
+        all_distinct("v"),
+        all_distinct("array_slice(v, 1, CAST(array_length(v) AS BIGINT) - 1)")
+    );
+    for pattern in [
+        "-[k:knows]->{1,3}(b)-[j:knows]->(c)",
+        "-[k:knows]->(b)-[j:knows]->{0,3}(c)",
+        "-[k:knows]->{1,2}(b)-[j:knows]->{1,2}(c)",
+        "-[k:knows]->(b)-[j:knows]->(c)-[l:knows]->(d)",
+        "-[k:knows]-{1,2}(b)-[j:knows]-(c)",
+    ] {
+        for (mode, kept) in [
+            ("TRAIL", all_distinct("e")),
+            ("ACYCLIC", all_distinct("v")),
+            ("SIMPLE", simple.clone()),
+        ] {
+            let with_mode = rows(&ctx, &paths(mode, pattern, "true")).await;
+            let walks = rows(&ctx, &paths("", pattern, &kept)).await;
+            assert!(!with_mode.is_empty(), "{mode} {pattern}");
+            assert_eq!(with_mode, walks, "{mode} {pattern}");
+        }
+    }
+    // The modes differ: a walk back to the start is a trail and simple, and
+    // not acyclic.
+    let closed = "-[k:knows]->(b)-[j:knows]->(c) WHERE c.id = 0";
+    assert_eq!(
+        rows(&ctx, &paths("TRAIL", closed, "true")).await,
+        ["[0, 3, 0]|[2, 3]"]
+    );
+    assert_eq!(
+        rows(&ctx, &paths("SIMPLE", closed, "true")).await,
+        ["[0, 3, 0]|[2, 3]"]
+    );
+    assert!(rows(&ctx, &paths("ACYCLIC", closed, "true"))
+        .await
+        .is_empty());
+    // Without an upper bound the mode ends the search: one edge and then any
+    // number is one or more.
+    let ends = |pattern: &str| {
+        format!(
+            "SELECT * FROM GRAPH_TABLE (pg MATCH p = ACYCLIC (a:person WHERE a.id = 0){pattern} \
+             COLUMNS (vertices(p) AS v)) ORDER BY 1"
+        )
+    };
+    assert_eq!(
+        rows(&ctx, &ends("-[:knows]->(b)-[:knows]->*(c)")).await,
+        rows(&ctx, &ends("-[:knows]->+(c)")).await
+    );
+    // A trail's edges are compared within their edge table: an edge of know
+    // and one of studyat with the same number are two edges.
+    let mixed = "SELECT count(*) FROM GRAPH_TABLE (pg MATCH TRAIL (a:person WHERE a.id = 0)-[k:knows]->{1,2}(b)\
+                 -[s:studyat]->(c) COLUMNS (a.id))";
+    let walked = "SELECT count(*) FROM GRAPH_TABLE (pg MATCH p = (a:person WHERE a.id = 0)-[k:knows]->{1,2}(b)\
+                  -[s:studyat]->(c) COLUMNS (array_slice(edges(p), 1, path_length(p) - 1) AS e)) \
+                  WHERE coalesce(array_length(array_distinct(e)), 0) = coalesce(array_length(e), 0)";
+    assert_eq!(rows(&ctx, mixed).await, rows(&ctx, walked).await);
 }
