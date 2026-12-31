@@ -42,6 +42,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `AS`, `INSERT`, `UPDATE` and `DELETE` are still refused in a database, and
   say so. The catalog file keeps an external table over the rows' file, so
   earlier versions of Ursa open the database too.
+- **A path mode over a path of several edges in `GRAPH_TABLE`** (URSA-34).
+  `TRAIL`, `SIMPLE` and `ACYCLIC` go on a path of more than one edge:
+  `p = TRAIL (a)-[k:knows]->*(b)-[s:studies_at]->(c)`, or `ACYCLIC
+  (a)-[:knows]->(b)-[:knows]->+(c)`. Before, a mode needed a path that was one
+  edge between two nodes. The mode is of the whole path, so it also ends a
+  search without an upper bound. `TRAIL` needs each edge to be of one edge
+  table, and `SIMPLE` and `ACYCLIC` need the path's nodes to be of one vertex
+  table; otherwise they are refused with a message. A mode together with
+  `ANY SHORTEST` or `ALL SHORTEST` still needs a path of one edge.
 - **A repeated edge over several edge tables in `GRAPH_TABLE`** (URSA-225). A
   quantified edge, or the edge of a path with a selector or a mode, that can
   be a row of several edge tables is searched over them together:

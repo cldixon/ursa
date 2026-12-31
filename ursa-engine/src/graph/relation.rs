@@ -2550,7 +2550,8 @@ impl GraphFunctions {
         };
         let mut pattern = super::pattern::parse(&body)?;
         let rows = rows_of_a_path(&mut pattern, context)?;
-        let (pattern, kept) = paths_of_several_edges(pattern, context)?;
+        let named = pattern.graph.clone();
+        let (pattern, kept) = paths_of_several_edges(pattern, &|| self.graph(&named), context)?;
         let graph = self.graph(&pattern.graph)?;
         let (pattern, graph, _unions) = self.edges_of_several_tables(pattern, graph, context)?;
         let pattern = paths_of_single_edges(pattern, context)?;
@@ -4386,14 +4387,22 @@ fn kept_column(i: usize, what: &str) -> String {
 /// selector keeps, per `a` and `c`, the shortest of the rows (a [`KeptPath`],
 /// applied by [`keep_paths`] to the planned match). The same holds for the
 /// `k` shortest and for `ALL SHORTEST`. It does not hold for a path mode:
-/// the shortest trail to `c` may leave a longer way to `b`, so a mode over
-/// several edges stays refused.
+/// the shortest trail to `c` may leave a longer way to `b`, so a mode with a
+/// selector over several edges stays refused.
+///
+/// A mode without a selector (`p = TRAIL (a)-[k]->*(b)-[s]->(c)`) is of each
+/// part and of the whole: a trail's parts are trails, so each searched part
+/// has the mode, and the rows whose parts repeat an edge or a node between
+/// them are then left out by a condition on the whole path's lists. The ids
+/// of two tables are not compared: edges are compared within their edge
+/// table, so each needs one, and nodes in a graph of one vertex table.
 ///
 /// The path's functions are read from its parts: `path_length(p)` is the sum
 /// of the parts' lengths, `vertices(p)` and `edges(p)` are their lists, one
 /// after another.
 fn paths_of_several_edges(
     mut pattern: super::pattern::Pattern,
+    graph: &dyn Fn() -> Result<Arc<PropertyGraph>>,
     context: &dyn RelationPlannerContext,
 ) -> Result<(super::pattern::Pattern, Vec<KeptPath>)> {
     use super::pattern::{Element, Mode, PathPattern, Selector, Spec, PATH_ELEMENT};
@@ -4405,9 +4414,11 @@ fn paths_of_several_edges(
         let quantified = edges
             .clone()
             .any(|e| matches!(e, Element::Edge(_, _, Some(_))));
-        path.mode == Mode::Walk
-            && edges.count() > 1
-            && (path.selector != Selector::All || (path.var.is_some() && quantified))
+        edges.count() > 1
+            && match path.mode {
+                Mode::Walk => path.selector != Selector::All || (path.var.is_some() && quantified),
+                _ => path.selector == Selector::All,
+            }
     };
     if !pattern.paths.iter().any(split) {
         return Ok((pattern, Vec::new()));
@@ -4422,6 +4433,8 @@ fn paths_of_several_edges(
     // after the pattern may not read them (see below).
     let mut inside: BTreeMap<String, String> = BTreeMap::new();
     let mut columns: Vec<String> = Vec::new();
+    // What each path's mode asks of the whole path.
+    let mut modes: Vec<String> = Vec::new();
     let paths = std::mem::take(&mut pattern.paths);
     let alone = paths.len() == 1;
     for mut path in paths {
@@ -4465,6 +4478,21 @@ fn paths_of_several_edges(
         };
         let mut fixed = 0usize;
         let (mut lengths, mut vertices, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+        // The edges' lists again, each with its edge table: a trail's edges
+        // are compared within one.
+        let mut edges_by_table: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let graph = match path.mode {
+            Mode::Walk => None,
+            _ => Some(graph()?),
+        };
+        // The vertex tables of the path's nodes, as its edges say: `None`
+        // where an edge can be of several tables, or does not say.
+        let mut node_tables: BTreeSet<Option<String>> = BTreeSet::new();
+        // A searched part of a simple path may not close: only the whole may.
+        let part_mode = match path.mode {
+            Mode::Simple => Mode::Acyclic,
+            mode => mode,
+        };
         let mut names: Vec<String> = Vec::new();
         let mut elements = std::mem::take(&mut path.elements).into_iter();
         let Some(Element::Node(mut first)) = elements.next() else {
@@ -4480,6 +4508,56 @@ fn paths_of_several_edges(
             Some(Element::Node(mut node)),
         ) = (elements.next(), elements.next())
         {
+            if let (Mode::Simple | Mode::Acyclic, Some(graph)) = (path.mode, &graph) {
+                let any = edge.labels.is_empty()
+                    || edge.labels.iter().any(|l| l == super::pattern::ANY_LABEL);
+                let mut tables = graph
+                    .edge_tables
+                    .iter()
+                    .filter(|e| any || edge.labels.iter().any(|l| e.answers_to(l)));
+                let ends = match (tables.next(), tables.next()) {
+                    (Some(table), None) => [true, false]
+                        .map(|source| graph.endpoint_vertex(table, source).map(|v| &v.name)),
+                    _ => [None, None],
+                };
+                for end in ends {
+                    node_tables.insert(end.cloned());
+                }
+            }
+            if let (Mode::Trail, Some(graph)) = (path.mode, &graph) {
+                let any = edge.labels.is_empty()
+                    || edge.labels.iter().any(|l| l == super::pattern::ANY_LABEL);
+                let tables: Vec<&super::EdgeTable> = graph
+                    .edge_tables
+                    .iter()
+                    .filter(|e| any || edge.labels.iter().any(|l| e.answers_to(l)))
+                    .collect();
+                match tables.as_slice() {
+                    [table] => {
+                        let list = match quantifier {
+                            None => format!("make_array({})", id(&name(&mut edge))),
+                            Some(_) => String::new(),
+                        };
+                        edges_by_table
+                            .entry(table.name.clone())
+                            .or_default()
+                            .push(list);
+                    }
+                    _ => {
+                        return Err(plan(format!(
+                            "in GRAPH_TABLE: TRAIL over a path of several edges needs each edge to be of one edge table, and one of them can be of {}; give it one label",
+                            match tables.len() {
+                                0 => "none".to_string(),
+                                _ => tables
+                                    .iter()
+                                    .map(|e| graph.spelled(&e.name))
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            }
+                        )))
+                    }
+                }
+            }
             let edge_name = name(&mut edge);
             let node_name = name(&mut node);
             names.push(edge_name.clone());
@@ -4511,6 +4589,11 @@ fn paths_of_several_edges(
                     };
                     lengths.push(format!("path_length({})", quoted(&part)));
                     edges.push(format!("edges({})", quoted(&part)));
+                    for lists in edges_by_table.values_mut() {
+                        if let Some(list) = lists.iter_mut().find(|l| l.is_empty()) {
+                            *list = format!("edges({})", quoted(&part));
+                        }
+                    }
                     vertices.push(format!(
                         "array_slice(vertices({p}), 2, path_length({p}) + 1)",
                         p = quoted(&part)
@@ -4518,7 +4601,7 @@ fn paths_of_several_edges(
                     parts.push(PathPattern {
                         var: Some(part),
                         selector: path.selector,
-                        mode: Mode::Walk,
+                        mode: part_mode,
                         elements: vec![
                             before,
                             Element::Edge(edge, direction, quantifier),
@@ -4542,6 +4625,46 @@ fn paths_of_several_edges(
             _ => format!("array_concat({})", parts.join(", ")),
         };
         let (vertices, edges) = (list(&vertices), list(&edges));
+        // No two alike in a list.
+        let distinct = |list: &str| {
+            format!(
+                "coalesce(array_length(array_distinct({list})), 0) = coalesce(array_length({list}), 0)"
+            )
+        };
+        match (path.mode, &graph) {
+            (Mode::Walk, _) | (_, None) => {}
+            (Mode::Trail, _) => modes.extend(
+                edges_by_table
+                    .values()
+                    .filter(|lists| lists.len() > 1)
+                    .map(|lists| distinct(&list(lists))),
+            ),
+            (mode, Some(graph)) => {
+                let one_table = node_tables.len() == 1 && !node_tables.contains(&None);
+                if graph.vertex_tables.len() > 1 && !one_table {
+                    return Err(plan(format!(
+                        "in GRAPH_TABLE: {} over a path of several edges needs its nodes to be of one vertex table for now: give each edge the label of an edge table within one vertex table. TRAIL takes edges between any",
+                        match mode {
+                            Mode::Simple => "SIMPLE",
+                            _ => "ACYCLIC",
+                        }
+                    )));
+                }
+                match mode {
+                    Mode::Acyclic => modes.push(distinct(&vertices)),
+                    // The first may be the last, and nowhere else.
+                    _ => {
+                        let length = format!("CAST(array_length({vertices}) AS BIGINT)");
+                        let rest = format!("array_slice({vertices}, 2, {length})");
+                        let inside = format!("array_slice({vertices}, 2, {length} - 1)");
+                        modes.push(format!(
+                            "({} AND NOT coalesce(array_has({inside}, array_element({vertices}, 1)), false))",
+                            distinct(&rest)
+                        ));
+                    }
+                }
+            }
+        }
         if path.selector != Selector::All {
             let i = kept.len();
             for (what, sql) in [
@@ -4634,6 +4757,10 @@ fn paths_of_several_edges(
         let mut expr = parse_sql_expr(condition)?;
         several_edge_path_functions(&mut expr, &functions, context)?;
         *condition = expr.to_string();
+    }
+    if !modes.is_empty() {
+        modes.extend(pattern.condition.take().map(|c| format!("({c})")));
+        pattern.condition = Some(modes.join(" AND "));
     }
     Ok((pattern, kept))
 }

@@ -276,7 +276,7 @@ ORDER BY members;
 └────────────────────────┘
 ```
 
-A path mode, after the selector, says what a path may repeat: `WALK` (the default) anything, `TRAIL` no edge, `ACYCLIC` no node, and `SIMPLE` no node except that it may end where it started. Without a selector, a path of unbounded length needs one of the last three, or its walks would never end. The paths from member 0 along the ties as stored, each member at most once:
+A path mode, after the selector, says what a path may repeat: `WALK` (the default) anything, `TRAIL` no edge, `ACYCLIC` no node, and `SIMPLE` no node except that it may end where it started. Without a selector, a path of unbounded length needs one of the last three, or its walks would never end. A mode without a selector goes on a path of several edges too, and is of the whole path: `p = TRAIL (a)-[k]->*(b)-[s]->(c)` repeats no edge anywhere along it. The paths from member 0 along the ties as stored, each member at most once:
 
 ```sql
 SELECT count(*) AS paths
@@ -446,7 +446,7 @@ FROM params, LATERAL GRAPH_TABLE (karate
 
 These are refused with a message:
 
-- a path mode on a path of more than one edge; a selector on one beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
+- a path mode together with a selector on a path of more than one edge (each alone works); `SIMPLE` or `ACYCLIC` on such a path whose nodes can be of several vertex tables, and `TRAIL` on one with an edge that can be of several edge tables; a selector on a path of more than one edge beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
 - for a quantified edge that can be a row of several edge tables, or whose edge table joins two vertex tables: its properties in `COLUMNS`, `edges(p)` and `element_id(p)` of its path, and `ONE ROW PER` over it (a condition in it, `path_length(p)`, `vertices(p)` and the nodes at its ends work); such an edge when a vertex table has a key of several columns;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
