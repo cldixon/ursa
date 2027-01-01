@@ -12,6 +12,22 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **The cheapest path in `GRAPH_TABLE`: `ANY CHEAPEST` with a `COST`.**
+  `MATCH p = ANY CHEAPEST (a WHERE a.id = 1)-[e COST e.weight]->*(b)` keeps,
+  per pair of end nodes, one path whose edges' costs add up to the least. The
+  cost is any number read of the edge (`COST e.minutes + 5`), above 0 for
+  every edge the search meets; a condition can leave edges out first, as
+  `-[e WHERE e.open COST e.minutes]->*`. The path's cost is `sum(e.weight)`
+  in `COLUMNS`, beside `vertices(p)`, `edges(p)` and `path_length(p)`. The
+  edge repeats without an upper bound, `*` or `+`, in any direction. The
+  syntax is PGQL's, as SQL/PGQ has none for it; before, `CHEAPEST` was a
+  syntax error and the `shortest_path` and `distances` functions were the
+  only way. It closes the last gap recorded against the LDBC reads (IC14 v2,
+  BI15, BI19, BI20). Not yet: `ALL CHEAPEST` and the k cheapest, an upper
+  bound, a path of several edges, and an edge over several edge tables.
+
 ## [0.19.0] — 2026-12-31
 
 ### Added

@@ -3784,6 +3784,7 @@ impl GraphFunctions {
                                 var: Some(var.clone()),
                                 labels: vertex.iter().cloned().collect(),
                                 condition: None,
+                                cost: None,
                             })],
                         }],
                         condition: None,
@@ -4446,6 +4447,11 @@ fn paths_of_several_edges(
             Selector::All => "a path variable",
             Selector::AllShortest => "ALL SHORTEST",
             Selector::Shortest(_) => "ANY SHORTEST",
+            Selector::Cheapest => {
+                return Err(plan(
+                    "in GRAPH_TABLE: ANY CHEAPEST takes a path that is one repeated edge between two nodes for now, as ANY CHEAPEST (a)-[e COST e.weight]->*(b); match the rest in another path of the MATCH".to_string(),
+                ))
+            }
         };
         if path.selector != Selector::All && !alone {
             return Err(plan(format!(
@@ -5063,6 +5069,11 @@ impl GraphFunctions {
                             .join(", ")
                     ),
                 };
+                if spec.cost.is_some() {
+                    return Err(plan(format!(
+                        "in GRAPH_TABLE: ANY CHEAPEST over {shown} is not supported yet; give the edge the label of one edge table within one vertex table"
+                    )));
+                }
                 // Its condition is of each edge table's rows: it reads the
                 // edge alone, and a property a table lacks is NULL there.
                 let condition = match &spec.condition {
@@ -5335,6 +5346,7 @@ impl GraphFunctions {
                         var: Some(var),
                         labels: vec![nodes_name.clone()],
                         condition,
+                        cost: None,
                     })
                 };
                 let (start, finish) = (end(&left, &left_name)?, end(&right, &right_name)?);
@@ -5363,6 +5375,7 @@ impl GraphFunctions {
                                 var: spec.var.clone(),
                                 labels: vec![edges_name],
                                 condition: None,
+                                cost: None,
                             },
                             direction,
                             quantifier,
@@ -6186,8 +6199,56 @@ fn edge_filter(
         )));
     }
     let end = |name: &str| Expr::Column(Column::new(Some(edge), name));
+    // What an edge costs, for the cheapest path: the weight of an edge the
+    // condition keeps. A cost that is no number above 0 is read as the
+    // largest number (a weight is never negative), which
+    // the search refuses when it meets the edge.
+    let kept = match &condition.cost {
+        None => 1.0f64.lit(),
+        Some(cost) => {
+            let mut expr = parse_sql_expr(cost)?;
+            super::predicates::rewrite(&mut expr, lowered, graph, context)?;
+            let refused = expr.visit(&mut OwnColumns {
+                edge: shown,
+                others: &others,
+                normalize: &|i: &ast::Ident| context.normalize_ident(i.clone()),
+            });
+            if let ControlFlow::Break(why) = refused {
+                return Err(plan(format!("in GRAPH_TABLE: {why}")));
+            }
+            let cost_expr = context
+                .sql_to_expr(expr, edges.schema())
+                .map_err(|e| explain_field_error(e, pattern, &edges))?;
+            let data_type = cost_expr.get_type(edges.schema())?;
+            let aggregates = datafusion::common::tree_node::TreeNode::exists(&cost_expr, |e| {
+                Ok(matches!(
+                    e,
+                    Expr::AggregateFunction(_) | Expr::WindowFunction(_)
+                ))
+            })?;
+            if !data_type.is_numeric() || aggregates {
+                return Err(plan(format!(
+                    "in GRAPH_TABLE: the COST in edge '{shown}' is a number read of one edge, as COST {shown}.weight; '{cost}' is {}",
+                    if aggregates {
+                        "an aggregate".to_string()
+                    } else {
+                        data_type.to_string()
+                    }
+                )));
+            }
+            let cost_expr = cast(cost_expr, DataType::Float64);
+            datafusion::logical_expr::when(
+                cost_expr
+                    .clone()
+                    .gt(0.0f64.lit())
+                    .and(cost_expr.clone().lt(f64::INFINITY.lit())),
+                cost_expr,
+            )
+            .otherwise(f64::MAX.lit())?
+        }
+    };
     // A condition that is NULL does not hold.
-    let weight = datafusion::logical_expr::when(cast(satisfied, DataType::Boolean), 1.0f64.lit())
+    let weight = datafusion::logical_expr::when(cast(satisfied, DataType::Boolean), kept)
         .otherwise(0.0f64.lit())?;
     let edges = LogicalPlanBuilder::from(edges)
         .project(vec![
@@ -6198,7 +6259,10 @@ fn edge_filter(
         .build()?;
     Ok(EdgeFilter {
         edges: Arc::new(edges),
-        written: condition.sql.clone(),
+        written: match &condition.cost {
+            Some(cost) => format!("{} COST {cost}", condition.sql),
+            None => condition.sql.clone(),
+        },
     })
 }
 

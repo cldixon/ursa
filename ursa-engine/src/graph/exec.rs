@@ -1007,6 +1007,27 @@ impl PathSearchExec {
                 None => None,
             };
             let (batches, n) = crate::run_blocking(move || {
+                if shape.search.selector == super::pattern::Selector::Cheapest {
+                    let kept = kept.as_ref().filter(|k| k.costs.is_some());
+                    let (Some(kept), Some(costs)) = (kept, kept.and_then(|k| k.costs.as_ref()))
+                    else {
+                        return Err(DataFusionError::Internal(
+                            "a cheapest path without costs".to_string(),
+                        ));
+                    };
+                    return path_search::run_cheapest(
+                        &index.topology,
+                        &index.ids,
+                        &|e| index.edge_row(e),
+                        &kept.mask,
+                        costs,
+                        &shape.search,
+                        &starts,
+                        targets.as_ref(),
+                        shape.known_only,
+                        &shape.columns,
+                    );
+                }
                 path_search::run_given(
                     &index.topology,
                     &index.ids,
@@ -2649,7 +2670,11 @@ pub(super) async fn searched_index(
     };
     let (index, weights) = weighted_index(&shape.edges, input, weighted, context).await?;
     let keep: Vec<bool> = weights[0].iter().map(|&w| w != 0.0).collect();
-    let kept = Arc::new(KeptEdges::new(EdgeMask::from_bools(&keep)));
+    let kept = KeptEdges::new(EdgeMask::from_bools(&keep));
+    let kept = Arc::new(match shape.search.selector {
+        super::pattern::Selector::Cheapest => kept.with_costs(Arc::clone(&weights[0])),
+        _ => kept,
+    });
     if let Some(key) = key {
         index.keep_edges(key, Arc::clone(&kept));
     }

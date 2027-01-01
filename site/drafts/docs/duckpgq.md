@@ -190,6 +190,7 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | `SELECT "componentId" FROM weakly_connected_component(…)` | DuckDB keeps a column's case: `componentId` | Unquoted names are folded to lower case, as in DataFusion and PostgreSQL, so the column is `componentid`. `componentId` written without quotes finds it; `"componentId"` in quotes does not. |
 | `pagerank(pg, Student, know)` | Scores that sum to 0.94 on this graph | Scores that sum to 1, as NetworkX's do (see [numeric differences](#numeric-differences)) |
 | `(a:Person)-[k:knows]->(b:School)`, a label the edge's `REFERENCES` contradicts | The standard matches nothing | An error that names the edge table's ends, as DuckPGQ gives |
+| `MATCH p = ANY CHEAPEST (a)-[k COST k.weight]->*(b)` | Not in DuckPGQ's `MATCH`; it has the scalar `cheapest_path_length` | Supported, with PGQL's syntax: one path of the least total cost per pair of end nodes |
 | `MATCH p = ANY SHORTEST (a)-[k]->+(b)` from a node back to itself | The standard returns the cycle; DuckPGQ leaves it out | The cycle, as the standard says |
 | `-[e]->` and `~[e]~` | `~` follows an undirected edge | Every Ursa edge is directed: `~[e]~` is refused with a pointer to `-[e]-`, which follows an edge either way |
 | `direction => 'undirected'` | DuckPGQ's word | Refused with a pointer to `'both'` |

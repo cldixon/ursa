@@ -137,6 +137,9 @@ const KEPT_EDGES_CAPACITY: usize = 4;
 #[derive(Debug)]
 pub(super) struct KeptEdges {
     pub(super) mask: EdgeMask,
+    /// What each edge costs, by edge, when the search is for the cheapest
+    /// path: above 0, or the largest number for a cost that is no such number.
+    pub(super) costs: Option<Arc<Vec<f64>>>,
     topology: OnceLock<Topology>,
 }
 
@@ -144,8 +147,14 @@ impl KeptEdges {
     pub(super) fn new(mask: EdgeMask) -> Self {
         Self {
             mask,
+            costs: None,
             topology: OnceLock::new(),
         }
+    }
+
+    pub(super) fn with_costs(mut self, costs: Arc<Vec<f64>>) -> Self {
+        self.costs = Some(costs);
+        self
     }
 
     /// The graph `of`, which the edges are of, with those kept alone: every

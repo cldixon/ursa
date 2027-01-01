@@ -182,6 +182,7 @@ impl fmt::Display for Search {
             Selector::Shortest(1) => write!(f, "ANY SHORTEST ")?,
             Selector::Shortest(k) => write!(f, "SHORTEST {k} ")?,
             Selector::AllShortest => write!(f, "ALL SHORTEST ")?,
+            Selector::Cheapest => write!(f, "ANY CHEAPEST ")?,
         }
         let mode = match self.mode {
             Mode::Walk => "WALK",
@@ -557,6 +558,7 @@ fn accept_pair(state: &mut (u32, u32), len: u32, selector: Selector) -> bool {
     let accept = match selector {
         Selector::All => true,
         Selector::Shortest(k) => state.0 < k,
+        Selector::Cheapest => state.0 < 1,
         Selector::AllShortest => state.0 == 0 || state.1 == len,
     };
     if accept {
@@ -1423,6 +1425,7 @@ impl<'a, T: States> Walker<'a, T> {
                     let filled = match search.selector {
                         Selector::All => false,
                         Selector::Shortest(k) => *pushed == k,
+                        Selector::Cheapest => *pushed == 1,
                         Selector::AllShortest => *pushed == 1,
                     };
                     if filled {
@@ -1554,6 +1557,7 @@ impl<'a, T: States> Walker<'a, T> {
                     let keep = match search.selector {
                         Selector::All => true,
                         Selector::Shortest(k) => t.0 < k,
+                        Selector::Cheapest => t.0 < 1,
                         Selector::AllShortest => t.1 == entry.len,
                     };
                     if keep {
@@ -1602,6 +1606,7 @@ impl<'a, T: States> Walker<'a, T> {
                         let done = match search.selector {
                             Selector::All => false,
                             Selector::Shortest(k) => f.0 == k,
+                            Selector::Cheapest => f.0 == 1,
                             Selector::AllShortest => f.0 == 1,
                         };
                         if done {
@@ -1869,6 +1874,225 @@ fn run_sided(
     }
     rows.flush()?;
     Ok((rows.batches, tally.expanded))
+}
+
+/// `ANY CHEAPEST`: from each start, one path to every node it reaches (to
+/// every target, when they are given) whose edges' costs add up to the
+/// least, by Dijkstra's algorithm on the index. `costs` is what each edge
+/// costs, above 0; an edge whose cost is not such a number is an error when
+/// the search meets it. Among paths of one cost, the one of fewer edges is
+/// kept, and then the one found first, so the rows do not depend on the run.
+///
+/// The rows are [`run_given`]'s: per start, by cost. With a lower bound of
+/// 1 (`+`), a start's path to itself is its cheapest cycle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_cheapest(
+    topology: &Topology,
+    ids: &IdMap,
+    edge_row: &(dyn Fn(u32) -> u64 + Sync),
+    kept_edges: &EdgeMask,
+    costs: &[f64],
+    search: &Search,
+    starts: &ArrayRef,
+    targets: Option<&ArrayRef>,
+    known_only: bool,
+    given: &Columns,
+) -> Result<(Vec<RecordBatch>, usize)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    const NONE: u32 = u32::MAX;
+    let dense = ids
+        .dense_from_array(starts.as_ref())
+        .map_err(|e| DataFusionError::Execution(format!("in GRAPH_TABLE: {e}")))?;
+    let goals = targets.map(|t| Goals::new(ids, t)).transpose()?;
+    let mut rows = Rows::new(ids, starts, given);
+    let columns = rows.columns;
+    let vertices = columns.vertices || columns.elements;
+    let edges = columns.edges || columns.elements;
+    let min = search.quantifier.min;
+    let offset = starts.len() as u32;
+    let n_nodes = topology.n_nodes();
+    if search.direction != Direction::Right && dense.iter().any(Option::is_some) {
+        topology.incoming();
+    }
+    // Per node: the least cost found (as bits, which order as the costs do:
+    // none is negative), its edges, and the node and edge it came by.
+    let mut best: Vec<(u64, u32)> = vec![(u64::MAX, 0); n_nodes];
+    let mut came: Vec<(u32, u32)> = vec![(NONE, NONE); n_nodes];
+    let mut settled: Vec<bool> = vec![false; n_nodes];
+    let mut touched: Vec<u32> = Vec::new();
+    let mut heap: BinaryHeap<Reverse<(u64, u32, u32)>> = BinaryHeap::new();
+    let mut expanded = 0usize;
+    let mut found = Found {
+        row: 0,
+        ends: Vec::new(),
+        lengths: Vec::new(),
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        expanded: 0,
+        kept: 0,
+        peak: None,
+    };
+    let (mut nodes, mut path_edges): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    for (row, start) in dense.iter().enumerate() {
+        found.row = row as u32;
+        found.ends.clear();
+        found.lengths.clear();
+        found.vertices.clear();
+        found.edges.clear();
+        found.kept = 0;
+        if starts.is_null(row) {
+            continue;
+        }
+        let Some(start) = *start else {
+            // No node of the index: only the path of no edges.
+            let ends_at_a_target = match &goals {
+                None => true,
+                Some(g) => g.unknown.contains(&key_at(starts, row)?),
+            };
+            if min == 0 && !known_only && ends_at_a_target {
+                found.ends.push(row as u32);
+                found.lengths.push(0);
+                if vertices {
+                    found.vertices.push(row as u32);
+                }
+                rows.append(&found)?;
+            }
+            continue;
+        };
+        if goals.as_ref().is_some_and(|g| g.slots.is_empty()) {
+            continue;
+        }
+        for &u in &touched {
+            best[u as usize] = (u64::MAX, 0);
+            came[u as usize] = (NONE, NONE);
+            settled[u as usize] = false;
+        }
+        touched.clear();
+        heap.clear();
+        let mut remaining = goals.as_ref().map(|g| g.slots.len());
+        let mut bad_cost: Option<u32> = None;
+        // Take the edges of `u`, reached at `cost` by `hops` edges.
+        let mut relax = |u: u32,
+                         cost: f64,
+                         hops: u32,
+                         best: &mut Vec<(u64, u32)>,
+                         came: &mut Vec<(u32, u32)>,
+                         touched: &mut Vec<u32>,
+                         heap: &mut BinaryHeap<Reverse<(u64, u32, u32)>>,
+                         settled: &[bool]| {
+            let mut step = |v: u32, e: u32| {
+                if !kept_edges.keep(e) {
+                    return;
+                }
+                expanded += 1;
+                let edge_cost = costs[e as usize];
+                if edge_cost <= 0.0 || edge_cost == f64::MAX {
+                    bad_cost.get_or_insert(e);
+                    return;
+                }
+                if settled[v as usize] {
+                    return;
+                }
+                let next = ((cost + edge_cost).to_bits(), hops + 1);
+                let held = &mut best[v as usize];
+                if next < *held {
+                    if held.0 == u64::MAX && came[v as usize].0 == NONE {
+                        touched.push(v);
+                    }
+                    *held = next;
+                    came[v as usize] = (u, e);
+                    heap.push(Reverse((next.0, next.1, v)));
+                }
+            };
+            if search.direction != Direction::Left {
+                topology.out().for_each_neighbor_row(u, &mut step);
+            }
+            if search.direction != Direction::Right {
+                topology.incoming().for_each_neighbor_row(u, |v, e| {
+                    // An undirected self-loop is taken once.
+                    if search.direction == Direction::Left || v != u {
+                        step(v, e);
+                    }
+                });
+            }
+        };
+        if min == 0 {
+            best[start as usize] = (0f64.to_bits(), 0);
+            touched.push(start);
+            heap.push(Reverse((0f64.to_bits(), 0, start)));
+        } else {
+            // The start is not reached yet: only by a cycle back to it.
+            relax(
+                start,
+                0.0,
+                0,
+                &mut best,
+                &mut came,
+                &mut touched,
+                &mut heap,
+                &settled,
+            );
+        }
+        while let Some(Reverse((bits, hops, u))) = heap.pop() {
+            if settled[u as usize] || best[u as usize] != (bits, hops) {
+                continue;
+            }
+            settled[u as usize] = true;
+            let is_target = match &goals {
+                None => true,
+                Some(g) => g.slots.contains_key(&u),
+            };
+            if is_target {
+                nodes.clear();
+                path_edges.clear();
+                let mut at = u;
+                for _ in 0..hops {
+                    let (from, edge) = came[at as usize];
+                    nodes.push(offset + at);
+                    path_edges.push(edge);
+                    at = from;
+                }
+                nodes.push(offset + at);
+                found.ends.push(offset + u);
+                found.lengths.push(i64::from(hops));
+                if vertices {
+                    found.vertices.extend(nodes.iter().rev());
+                }
+                if edges {
+                    found
+                        .edges
+                        .extend(path_edges.iter().rev().map(|&e| edge_row(e) as i64));
+                }
+                found.kept += 1;
+                if let Some(remaining) = &mut remaining {
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        break;
+                    }
+                }
+            }
+            relax(
+                u,
+                f64::from_bits(bits),
+                hops,
+                &mut best,
+                &mut came,
+                &mut touched,
+                &mut heap,
+                &settled,
+            );
+        }
+        if let Some(e) = bad_cost {
+            return Err(DataFusionError::Execution(format!(
+                "in GRAPH_TABLE: ANY CHEAPEST needs every edge's COST to be a number above 0, and it is not for row {} of the edge table (counted from 0); leave such edges out with a condition, as -[e WHERE e.weight > 0 COST e.weight]->*",
+                edge_row(e)
+            )));
+        }
+        rows.append(&found)?;
+    }
+    rows.flush()?;
+    Ok((rows.batches, expanded))
 }
 
 /// How many walkers search from the starts at once: one per thread, one per

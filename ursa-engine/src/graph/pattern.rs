@@ -164,6 +164,8 @@ pub enum Selector {
     Shortest(u32),
     /// `ALL SHORTEST`: every path as short as the shortest.
     AllShortest,
+    /// `ANY CHEAPEST`: one path whose edges' `COST`s add up to the least.
+    Cheapest,
 }
 
 /// Which walks a path may be (SQL/PGQ's path modes).
@@ -212,6 +214,8 @@ pub struct Spec {
     /// label (#412).
     pub labels: Vec<String>,
     pub condition: Option<String>,
+    /// An edge's `COST`, as written: what `ANY CHEAPEST` adds up.
+    pub cost: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd)]
@@ -912,6 +916,18 @@ fn parse_selector(t: &mut Tokens) -> Result<Selector> {
         t.next();
         Ok(Some(k))
     };
+    if t.is_word(1, "CHEAPEST") || t.is_word(2, "CHEAPEST") || t.is_word(0, "CHEAPEST") {
+        if t.is_word(0, "ANY") && t.is_word(1, "CHEAPEST") {
+            t.next();
+            t.next();
+            if !matches!(t.peek(0), Some(Token::Number(..))) {
+                return Ok(Selector::Cheapest);
+            }
+        }
+        return pattern_err(
+            "of the cheapest paths there is ANY CHEAPEST, one path of the least total cost, as ANY CHEAPEST (a)-[e COST e.weight]->*(b); ALL CHEAPEST and the k cheapest are not supported yet",
+        );
+    }
     if t.is_word(0, "ANY") && t.is_word(1, "SHORTEST") {
         t.next();
         t.next();
@@ -1013,14 +1029,26 @@ fn parse_spec(t: &mut Tokens, edge: Option<&str>) -> Result<Spec> {
     if t.is_word(0, "WHERE") {
         t.next();
         let close = close.clone();
-        spec.condition = t.sql_until(Sql::Condition, move |t, n| t.peek(n) == Some(&close))?;
+        let costed = edge.is_some();
+        spec.condition = t.sql_until(Sql::Condition, move |t, n| {
+            t.peek(n) == Some(&close) || (costed && t.is_word(n, "COST"))
+        })?;
         if spec.condition.is_none() {
             return pattern_err("WHERE needs a condition");
         }
     }
+    if edge.is_some() && t.is_word(0, "COST") {
+        t.next();
+        let close = close.clone();
+        spec.cost = t.sql_until(Sql::Condition, move |t, n| t.peek(n) == Some(&close))?;
+        if spec.cost.is_none() {
+            return pattern_err("COST needs what an edge costs, as COST e.weight");
+        }
+    }
     if t.peek(0) != Some(close) {
         return pattern_err(format!(
-            "expected a variable, ':label', WHERE or '{close}', found {}",
+            "expected a variable, ':label', WHERE{} or '{close}', found {}",
+            if edge.is_some() { ", COST" } else { "" },
             t.found()
         ));
     }
@@ -1304,6 +1332,8 @@ struct Binding<'g> {
     vertex: Option<VertexSource<'g>>,
     edge: Option<&'g EdgeTable>,
     conditions: Vec<String>,
+    /// An edge's `COST`.
+    cost: Option<String>,
 }
 
 /// A table a variable can be a row of (#412).
@@ -1442,6 +1472,8 @@ pub struct EdgeCondition {
     pub sql: String,
     /// The edge's properties, as [`Source::columns`] lists them.
     pub columns: Option<Vec<(String, String)>>,
+    /// What an edge costs, as written, for `ANY CHEAPEST`.
+    pub cost: Option<String>,
 }
 
 /// A pattern of three edges between three nodes, one for each pair, matched
@@ -1659,6 +1691,9 @@ pub fn lower(
                 binding.labels = spec.labels.clone();
             }
             binding.conditions.extend(spec.condition.clone());
+            if spec.cost.is_some() {
+                binding.cost = spec.cost.clone();
+            }
             match element {
                 Element::Node(_) => {
                     if let Some((left, direction, edge, quantifier)) = previous.take() {
@@ -2433,13 +2468,52 @@ fn lower_one(
         // An edge with a condition that is not searched is joined.
         let needed = [e.source.as_str(), e.destination.as_str()];
         let edge_properties = properties(&e.table, &e.labels(), &needed, schema_of)?;
-        let condition = match bindings[&step.edge].conditions.as_slice() {
-            [sql] => Some(EdgeCondition {
+        let cost = bindings[&step.edge].cost.clone();
+        let condition = match (bindings[&step.edge].conditions.as_slice(), &cost) {
+            ([sql], _) => Some(EdgeCondition {
                 sql: sql.clone(),
                 columns: edge_properties.clone(),
+                cost: cost.clone(),
+            }),
+            ([], Some(_)) => Some(EdgeCondition {
+                sql: "TRUE".to_string(),
+                columns: edge_properties.clone(),
+                cost: cost.clone(),
             }),
             _ => None,
         };
+        // A cost and the cheapest path go together, on an edge that repeats
+        // without a bound.
+        let shown_edge = match step.edge.starts_with("__ursa_") {
+            true => "e",
+            false => step.edge.as_str(),
+        };
+        match (selector == Selector::Cheapest, &cost) {
+            (true, None) => {
+                return pattern_err(format!(
+                    "ANY CHEAPEST needs what an edge costs: write it in the edge, as -[{shown_edge} COST {shown_edge}.weight]->*"
+                ))
+            }
+            (false, Some(_)) => {
+                return pattern_err(format!(
+                    "the COST in edge '{shown_edge}' is for the cheapest path: write ANY CHEAPEST before the path, as ANY CHEAPEST (a)-[{shown_edge} COST {shown_edge}.weight]->*(b)"
+                ))
+            }
+            (true, Some(_)) => {
+                let repeats = step.quantifier.is_some_and(|q| q.min <= 1 && q.max.is_none());
+                if !repeats {
+                    return pattern_err(format!(
+                        "ANY CHEAPEST takes an edge that repeats without an upper bound, as -[{shown_edge} COST {shown_edge}.weight]->* or ->+"
+                    ));
+                }
+                if mode != Mode::Walk {
+                    return pattern_err(
+                        "ANY CHEAPEST does not take a path mode: every cost is above 0, so a cheapest path repeats nothing anyway",
+                    );
+                }
+            }
+            (false, None) => {}
+        }
         segments.push(Segment {
             var,
             path,
@@ -2918,6 +2992,7 @@ mod tests {
             var: var.map(str::to_string),
             labels: label.map(|l| vec![l.to_string()]).unwrap_or_default(),
             condition: condition.map(str::to_string),
+            cost: None,
         }
     }
 
