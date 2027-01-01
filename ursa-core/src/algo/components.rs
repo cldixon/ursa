@@ -47,7 +47,10 @@
 //!   the nodes left, when a short search says that paths are long
 //!   ([`paths_are_long`]), or once a round has cost several passes (URSA-231).
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU32, AtomicU64,
+    Ordering::{AcqRel, Acquire, Relaxed},
+};
 
 use super::linked::Linked;
 use crate::blocks::Blocks;
@@ -210,6 +213,16 @@ impl<'a> View<'a> {
 }
 
 /// A bitset shared between threads.
+///
+/// Setting and clearing a bit are `AcqRel`, and reading one is `Acquire`: a
+/// bit is a flag for a value kept elsewhere (a node's colour), and whoever
+/// takes the flag down must then see the value that was written before it
+/// went up. One thread lowers a colour and then sets the node's bit; another
+/// clears the bit and then reads the colour. With `Relaxed`, the two writes
+/// of the first may reach the second out of order on a machine that does not
+/// keep stores in order (ARM; x86 does), so that it reads the old colour with
+/// the bit already down, and the new colour is never passed on: a component
+/// comes out split (URSA-250).
 struct Bits(Vec<AtomicU64>);
 
 impl Bits {
@@ -219,19 +232,19 @@ impl Bits {
 
     #[inline]
     fn get(&self, i: usize) -> bool {
-        self.0[i >> 6].load(Relaxed) >> (i & 63) & 1 == 1
+        self.0[i >> 6].load(Acquire) >> (i & 63) & 1 == 1
     }
 
     /// Sets bit `i`; whether it was set before.
     #[inline]
     fn set(&self, i: usize) -> bool {
         let bit = 1u64 << (i & 63);
-        self.0[i >> 6].fetch_or(bit, Relaxed) & bit != 0
+        self.0[i >> 6].fetch_or(bit, AcqRel) & bit != 0
     }
 
     #[inline]
     fn clear(&self, i: usize) {
-        self.0[i >> 6].fetch_and(!(1u64 << (i & 63)), Relaxed);
+        self.0[i >> 6].fetch_and(!(1u64 << (i & 63)), AcqRel);
     }
 }
 
