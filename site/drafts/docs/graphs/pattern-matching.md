@@ -297,6 +297,17 @@ FROM GRAPH_TABLE (karate
 
 The bounds count edges, and a shortest path of at least one edge from a node back to itself is a cycle, as the SQL standard defines it. DuckPGQ leaves those out; `WHERE a.id <> b.id` does the same here.
 
+### The cheapest path
+
+`ANY SHORTEST` counts edges. `ANY CHEAPEST` adds up what each edge costs, which the edge says with `COST`, and keeps one path of the least total per pair of end nodes:
+
+```text
+MATCH p = ANY CHEAPEST (a WHERE a.id = 1)-[e COST e.minutes]->*(b WHERE b.id = 9)
+COLUMNS (vertices(p) AS stops, sum(e.minutes) AS minutes)
+```
+
+The cost is any number read of the edge itself, such as `COST e.minutes + 5`, and must be above 0 for every edge the search meets; a condition leaves edges out before they are costed, as `-[e WHERE e.open COST e.minutes]->*`. The path's total is `sum(...)` over the edge in `COLUMNS`, as for any path. The edge repeats without an upper bound (`*`, or `+` for at least one edge, where a node's path to itself is its cheapest way round), in either direction or both. Among paths of one cost, the one of fewer edges is kept. This is PGQL's syntax: SQL/PGQ has none for weighted paths. The [`shortest_path` and `distances` functions](/docs/graphs/algorithms/) answer the same question outside a pattern.
+
 ### A condition on every edge
 
 `-[e WHERE e.amount > 100]->{2,6}` keeps the paths whose every edge satisfies the condition, as if the graph had only those edges; the nodes, and the edge rows in `edges(p)`, are still those of the whole graph. An edge for which the condition is NULL does not satisfy it. It works with every quantifier, selector and path mode, and with a count of the walks.
@@ -446,6 +457,7 @@ FROM params, LATERAL GRAPH_TABLE (karate
 
 These are refused with a message:
 
+- of the cheapest paths, only `ANY CHEAPEST` on one repeated edge without an upper bound: not `ALL CHEAPEST` or the k cheapest, a path of several edges, or an edge over several edge tables;
 - a path mode together with a selector on a path of more than one edge (each alone works); `SIMPLE` or `ACYCLIC` on such a path whose nodes can be of several vertex tables, and `TRAIL` on one with an edge that can be of several edge tables; a selector on a path of more than one edge beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
 - for a quantified edge that can be a row of several edge tables, or whose edge table joins two vertex tables: its properties in `COLUMNS`, `edges(p)` and `element_id(p)` of its path, and `ONE ROW PER` over it (a condition in it, `path_length(p)`, `vertices(p)` and the nodes at its ends work); such an edge when a vertex table has a key of several columns;

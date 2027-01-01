@@ -77,7 +77,7 @@ def main() -> int:
     ap.add_argument("--ursa", default=default_ursa())
     a = ap.parse_args()
     with open(HERE / "gaps.toml", "rb") as f:
-        gaps = tomllib.load(f)["gap"]
+        gaps = tomllib.load(f).get("gap", [])
     setup = fill((USECASE / "setup.sql").read_text(), USECASE / "sample")
     print(subprocess.check_output([a.ursa, "--version"], text=True).strip())
     changed = []

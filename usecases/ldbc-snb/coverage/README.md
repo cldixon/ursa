@@ -44,7 +44,7 @@ the twelve BI reads chosen, seven are "yes", two "rewritten" and three
 | IC12 expert search | Rewritten | Gap 1. A path over `has_type` or `subclass_of` in one quantified edge is also missing (GitHub 412) | Killed at 14.2 GB after 4.1 s |
 | IC13 shortest path | Rewritten | URSA-34, item 2, on a searched path. Naming `params` outside is the whole rewrite | `table 'datafusion.public.params' not found; did you mean 'params'?` |
 | IC14 v1 trusted paths | Rewritten | The same as IC13. The weight of each path also needs its vertices unnested and joined back, for want of URSA-34, items 3 and 4 | The same error as IC13 |
-| IC14 v2 cheapest path | Function only | No cheapest path in a pattern (URSA-34 lists it as out of scope) | `expected '(' to start a node, found 'CHEAPEST'` |
+| IC14 v2 cheapest path | Function only | None since 0.20: `ANY CHEAPEST (a)-[k COST k.weight]->*(b)` is matched in the pattern. The query file still calls the function | |
 
 ## Business intelligence reads
 
