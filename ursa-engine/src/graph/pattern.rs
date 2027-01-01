@@ -2992,6 +2992,7 @@ mod tests {
             var: var.map(str::to_string),
             labels: label.map(|l| vec![l.to_string()]).unwrap_or_default(),
             condition: condition.map(str::to_string),
+            cost: None,
         }
     }
 
