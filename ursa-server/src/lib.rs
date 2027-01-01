@@ -33,7 +33,7 @@
 //!     read_only: false,
 //!     port: ursa_server::DEFAULT_PORT,
 //!     assets: ursa_server::Assets::Dirs(vec!["web/dist-console".into(), "web/dist".into()]),
-//!     version: "0.18.0".into(),
+//!     version: "0.19.0".into(),
 //! };
 //! let bound = ursa_server::bind(config).await?;
 //! println!("{}", bound.url());

@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-31
+
 ### Added
 
 - **Keys of several columns in a property graph** (URSA-143). `VERTEX TABLES
@@ -104,15 +106,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   quantified and single edges. A path variable alone goes on such a path
   too, `p = (a)-[k]->{1,2}(b)-[s]->(c)`: `path_length(p)`, `vertices(p)` and
   `edges(p)` are of the whole path. `KEEP` after several paths is the
-  selector before each of them. Still refused: a path mode on a path of
-  several edges, a selector on one beside other paths in the `MATCH`, and a
-  condition after the pattern that reads a node inside one.
+  selector before each of them. Still refused: a selector on such a path
+  beside other paths in the `MATCH`, and a condition after the pattern that
+  reads a node inside one.
 - **A path variable over several edges** (URSA-34): `MATCH p =
   (a)-[e]->(b)-[f]->(c) COLUMNS (vertices(p), edges(p), path_length(p))`, when
   each edge is a single edge. `vertices(p)` is the nodes' keys and `edges(p)`
-  each edge's row in its own table, as a searched path numbers them. A path
-  with a quantified edge, a selector or a path mode is still one edge between
-  two nodes, and `element_id(p)` of a path of several edges is refused.
+  each edge's row in its own table, as a searched path numbers them.
+  `element_id(p)` of a path of several edges is refused.
 - **`MATCHNUM()` in `GRAPH_TABLE`'s `COLUMNS`** (SQL/PGQ feature G803, part of
   URSA-144), as DuckPGQ has it: `COLUMNS (MATCHNUM() AS n, a.id)` numbers the
   matches of the pattern from 1, as a `BIGINT`, whatever the pattern is:
@@ -134,7 +135,6 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   graph view now does, so that a few long arms do not leave the rest of the
   picture in a corner. Positions saved with it are the graph view's own; the
   default is `false`, and returns the positions it did.
-
 - **`element_id(e)` of an edge in a plain pattern** (SQL/PGQ feature G100, the
   rest of URSA-144): `MATCH (a)-[e]->(b) COLUMNS (element_id(e))` is the edge's
   row in its table, from 0, the number `edges(p)` lists for a searched path.
@@ -151,7 +151,6 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   again with Ctrl+E (⌘E), its cursor where it was; Ctrl+\ (⌘\) clears
   everything over the graph, and brings it back. The captions that explained
   the drawing and the empty page are gone; the colours keep their names.
-
 - **`describe(g)` counts the components** (URSA-37): `n_components` was NULL
   unless the call said `full => true`, which read as a fault. `full` is now
   `true` unless you say otherwise; `full => false` leaves the count out, and
@@ -167,6 +166,43 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   kernels are now compiled for speed and not for size: a graph of a million
   edges is laid out in 6.0 s where it took 7.5 (Chromium, 4 cores), to the
   same positions, for 25 KB more to download.
+- **Graph functions in a `LATERAL` join run several calls at a time**
+  (URSA-231). Quick calls now use every core, and the inputs they share are
+  planned once per statement instead of once per row. 986 `temporal_reach`
+  searches over 332,000 emails take 1.3 s instead of 3.3 s, and `distances`
+  from the same nodes 0.4 s instead of 1.2 s, on 4 cores. Calls that take
+  longer than 100 ms still run one at a time, to keep memory down. Results and
+  their order are unchanged.
+- **The first query on a graph with a large vertex table starts sooner**
+  (URSA-231). Ursa checks once that a vertex table's keys are unique. For a
+  table stored in the order of its key it now does so in one pass, without a
+  hash table: 0.03 s instead of 0.43 s, and 92 MB instead of 510 MB, on 3.5
+  million string keys. Other tables are checked as before.
+- **Louvain and Leiden no longer double their memory when two nodes share more
+  than 255 edges** (URSA-249). One such pair made an unweighted run store every
+  edge weight in eight bytes instead of one. Larger counts now take several
+  one-byte entries, and the levels above are stored the same way. On a
+  40-million-edge R-MAT graph with one edge repeated 300 times, Louvain's peak
+  heap goes from 1,010 to 488 MB. Communities are unchanged.
+- **Serial `louvain` uses more than one core** (URSA-249): `parallel => false`,
+  and the default below 10 million edges. On three threads or more, most of
+  each node visit is done ahead in parallel and settled in the same order as
+  before, so the communities are the same on any thread count. On 40 million
+  edges and 4 cores it takes 5.5 s instead of 7.7. It uses more CPU in total,
+  and can be slower on a machine that is already fully busy.
+- **`louvain(g, initial => ...)` numbers its communities faster** (URSA-249),
+  with tables and a parallel sort instead of hash maps: 2.1 s instead of 3.3 on
+  20 million edges, with the same result.
+- **`local_efficiency` keeps all cores busy on graphs with hubs** (URSA-208).
+  Hubs are taken first and the largest are shared out among all threads. On an
+  R-MAT graph of 40 million edges it takes 34 to 38 s instead of 68 s on 4
+  cores. `constraint` and weighted `effective_size` gain from the same change
+  (16.6 s to 10.4 s and 45.5 s to 31.2 s). Results are identical.
+- **`local_bridges` no longer waits for a serial search of the whole graph**
+  (URSA-208). It finds the bridges in parallel from two spanning forests, and
+  finds the spans of edges beside hubs with far less reading. On 4 cores and 40
+  million edges it takes 2.6 s instead of 10.8 s on an R-MAT graph. Graphs with
+  uniform degrees take as long as before. Results are identical.
 
 ### Fixed
 
