@@ -107,7 +107,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayBuilder, ArrayRef, Int64Array, Int64Builder, ListArray, UInt32Array,
+    Array, ArrayBuilder, ArrayRef, Float64Array, Int64Array, Int64Builder, ListArray, UInt32Array,
 };
 use datafusion::arrow::buffer::OffsetBuffer;
 use datafusion::arrow::compute::{interleave, take};
@@ -138,6 +138,8 @@ pub const VERTICES: &str = "__vertices";
 pub const EDGES: &str = "__edges";
 /// Its nodes and edges, alternating.
 pub const ELEMENTS: &str = "__element_id";
+/// What its edges cost together, of a cheapest path.
+pub const COST: &str = "__cost";
 
 /// The path functions, and the column each reads.
 pub const FUNCTIONS: &[(&str, &str)] = &[
@@ -145,6 +147,7 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
     ("vertices", VERTICES),
     ("edges", EDGES),
     ("element_id", ELEMENTS),
+    ("path_cost", COST),
 ];
 
 /// The default `ursa.max_paths`: the most paths one search holds before it
@@ -210,6 +213,8 @@ pub struct PathColumns {
     pub vertices: bool,
     pub edges: bool,
     pub elements: bool,
+    /// The total cost, which only a cheapest path has.
+    pub cost: bool,
 }
 
 impl PathColumns {
@@ -219,6 +224,7 @@ impl PathColumns {
             vertices: self.vertices || other.vertices,
             edges: self.edges || other.edges,
             elements: self.elements || other.elements,
+            cost: self.cost || other.cost,
         }
     }
 }
@@ -239,6 +245,9 @@ pub fn schema(id_type: &DataType, columns: PathColumns) -> Schema {
     }
     if columns.elements {
         fields.push(Field::new(ELEMENTS, list(DataType::Int64), false));
+    }
+    if columns.cost {
+        fields.push(Field::new(COST, DataType::Float64, false));
     }
     Schema::new(fields)
 }
@@ -786,6 +795,8 @@ struct Found {
     /// Per path, its last node (an index into [`Rows`]' values) and length.
     ends: Vec<u32>,
     lengths: Vec<i64>,
+    /// Per path, what its edges cost together: of a cheapest path only.
+    costs: Vec<f64>,
     /// The paths' nodes, first to last, one after another, when asked.
     vertices: Vec<u32>,
     /// The paths' edges' rows in the edge table, when asked.
@@ -810,6 +821,7 @@ struct Rows<'a> {
     start_rows: Vec<u32>,
     ends: Vec<u32>,
     lengths: Vec<i64>,
+    costs: Vec<f64>,
     vertex_offsets: Vec<i32>,
     vertex_values: Vec<u32>,
     edge_offsets: Vec<i32>,
@@ -829,6 +841,7 @@ impl<'a> Rows<'a> {
             start_rows: Vec::new(),
             ends: Vec::new(),
             lengths: Vec::new(),
+            costs: Vec::new(),
             vertex_offsets: vec![0],
             vertex_values: Vec::new(),
             edge_offsets: vec![0],
@@ -845,11 +858,14 @@ impl<'a> Rows<'a> {
         let vertices = self.columns.vertices || self.columns.elements;
         let edges = self.columns.edges || self.columns.elements;
         let (mut v, mut e) = (0, 0);
-        for (&end, &len) in found.ends.iter().zip(&found.lengths) {
+        for (i, (&end, &len)) in found.ends.iter().zip(&found.lengths).enumerate() {
             let len = len as usize;
             self.start_rows.push(found.row);
             self.ends.push(end);
             self.lengths.push(len as i64);
+            if self.columns.cost {
+                self.costs.push(found.costs.get(i).copied().unwrap_or(0.0));
+            }
             if vertices {
                 self.vertex_values
                     .extend_from_slice(&found.vertices[v..v + len + 1]);
@@ -901,6 +917,7 @@ impl<'a> Rows<'a> {
         self.start_rows.clear();
         self.ends.clear();
         self.lengths.clear();
+        self.costs.clear();
         self.vertex_offsets.truncate(1);
         self.vertex_values.clear();
         self.edge_offsets.truncate(1);
@@ -944,6 +961,7 @@ impl<'a> Rows<'a> {
                 START => self.gather(&self.start_rows[rows.clone()])?,
                 END => self.gather(&self.ends[rows.clone()])?,
                 LENGTH => Arc::new(Int64Array::from(self.lengths[rows.clone()].to_vec())),
+                COST => Arc::new(Float64Array::from(self.costs[rows.clone()].to_vec())),
                 VERTICES => Arc::new(ListArray::try_new(
                     field(i),
                     OffsetBuffer::new(vertex_offsets.clone().into()),
@@ -1034,6 +1052,7 @@ fn kept(given: &Columns) -> PathColumns {
         vertices: has(VERTICES),
         edges: has(EDGES),
         elements: has(ELEMENTS),
+        cost: has(COST),
     }
 }
 
@@ -1885,6 +1904,13 @@ fn run_sided(
 ///
 /// The rows are [`run_given`]'s: per start, by cost. With a lower bound of
 /// 1 (`+`), a start's path to itself is its cheapest cycle.
+///
+/// With an upper bound the path is the cheapest walk of at most so many
+/// edges (and at least the lower bound): the cheapest walk of each number
+/// of edges to each node is found from those of one edge fewer, as the
+/// Bellman-Ford algorithm does. A lower bound above 1 keeps every such
+/// walk; otherwise one no cheaper than a walk of fewer edges to its node
+/// is dropped.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cheapest(
     topology: &Topology,
@@ -1927,6 +1953,7 @@ pub(crate) fn run_cheapest(
         row: 0,
         ends: Vec::new(),
         lengths: Vec::new(),
+        costs: Vec::new(),
         vertices: Vec::new(),
         edges: Vec::new(),
         expanded: 0,
@@ -1934,10 +1961,17 @@ pub(crate) fn run_cheapest(
         peak: None,
     };
     let (mut nodes, mut path_edges): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    let bad = |e: u32| {
+        DataFusionError::Execution(format!(
+            "in GRAPH_TABLE: ANY CHEAPEST needs every edge's COST to be a number above 0, and it is not for row {} of the edge table (counted from 0); leave such edges out with a condition, as -[e WHERE e.weight > 0 COST e.weight]->*",
+            edge_row(e)
+        ))
+    };
     for (row, start) in dense.iter().enumerate() {
         found.row = row as u32;
         found.ends.clear();
         found.lengths.clear();
+        found.costs.clear();
         found.vertices.clear();
         found.edges.clear();
         found.kept = 0;
@@ -1953,6 +1987,7 @@ pub(crate) fn run_cheapest(
             if min == 0 && !known_only && ends_at_a_target {
                 found.ends.push(row as u32);
                 found.lengths.push(0);
+                found.costs.push(0.0);
                 if vertices {
                     found.vertices.push(row as u32);
                 }
@@ -1961,6 +1996,118 @@ pub(crate) fn run_cheapest(
             continue;
         };
         if goals.as_ref().is_some_and(|g| g.slots.is_empty()) {
+            continue;
+        }
+        if let Some(max) = search.quantifier.max {
+            // At most `max` edges: the cheapest walk of each number of
+            // edges, one number after another. `layers[h]` holds the nodes
+            // a walk of `h` edges ends at, in node order: the least cost,
+            // and the entry of `layers[h - 1]` and the edge it came by.
+            let mut layers: Vec<Vec<(u32, f64, u32, u32)>> = vec![vec![(start, 0.0, NONE, NONE)]];
+            // Per node, its cheapest walk of a number of edges that counts:
+            // the cost (as bits), the edges, and the entry of their layer.
+            let mut least: FxHashMap<u32, (u64, u32, u32)> = FxHashMap::default();
+            if min == 0 {
+                least.insert(start, (0f64.to_bits(), 0, 0));
+            }
+            // A walk that is no cheaper than one of fewer edges to the same
+            // node goes nowhere that one does not: it is dropped, unless
+            // the fewer edges are too few to count.
+            let prunes = min <= 1;
+            let mut bad_cost: Option<u32> = None;
+            for h in 1..=max {
+                let mut next: FxHashMap<u32, (f64, u32, u32)> = FxHashMap::default();
+                for (i, &(u, cost, ..)) in layers[h as usize - 1].iter().enumerate() {
+                    let mut step = |v: u32, e: u32| {
+                        if !kept_edges.keep(e) {
+                            return;
+                        }
+                        expanded += 1;
+                        let edge_cost = costs[e as usize];
+                        if edge_cost <= 0.0 || edge_cost == f64::MAX {
+                            bad_cost.get_or_insert(e);
+                            return;
+                        }
+                        let reached = cost + edge_cost;
+                        if prunes
+                            && least
+                                .get(&v)
+                                .is_some_and(|held| held.0 <= reached.to_bits())
+                        {
+                            return;
+                        }
+                        let held = next.entry(v).or_insert((f64::INFINITY, NONE, NONE));
+                        if reached < held.0 {
+                            *held = (reached, i as u32, e);
+                        }
+                    };
+                    if search.direction != Direction::Left {
+                        topology.out().for_each_neighbor_row(u, &mut step);
+                    }
+                    if search.direction != Direction::Right {
+                        topology.incoming().for_each_neighbor_row(u, |v, e| {
+                            if search.direction == Direction::Left || v != u {
+                                step(v, e);
+                            }
+                        });
+                    }
+                }
+                if let Some(e) = bad_cost {
+                    return Err(bad(e));
+                }
+                if next.is_empty() {
+                    break;
+                }
+                let mut layer: Vec<(u32, f64, u32, u32)> = next
+                    .into_iter()
+                    .map(|(v, (cost, from, edge))| (v, cost, from, edge))
+                    .collect();
+                layer.sort_unstable_by_key(|entry| entry.0);
+                if h >= min {
+                    for (i, &(v, cost, ..)) in layer.iter().enumerate() {
+                        let reached = (cost.to_bits(), h, i as u32);
+                        let held = least.entry(v).or_insert(reached);
+                        if (reached.0, reached.1) < (held.0, held.1) {
+                            *held = reached;
+                        }
+                    }
+                }
+                layers.push(layer);
+            }
+            // As the search without a limit gives them: cheapest first.
+            let mut ends: Vec<(u64, u32, u32, u32)> = least
+                .into_iter()
+                .filter(|(v, _)| match &goals {
+                    None => true,
+                    Some(g) => g.slots.contains_key(v),
+                })
+                .map(|(v, (bits, hops, at))| (bits, hops, v, at))
+                .collect();
+            ends.sort_unstable();
+            for (bits, hops, v, mut at) in ends {
+                nodes.clear();
+                path_edges.clear();
+                for h in (1..=hops).rev() {
+                    let (node, _, from, edge) = layers[h as usize][at as usize];
+                    nodes.push(offset + node);
+                    path_edges.push(edge);
+                    at = from;
+                }
+                nodes.push(offset + start);
+                found.ends.push(offset + v);
+                found.lengths.push(i64::from(hops));
+                found.costs.push(f64::from_bits(bits));
+                if vertices {
+                    found.vertices.extend(nodes.iter().rev());
+                }
+                if edges {
+                    found
+                        .edges
+                        .extend(path_edges.iter().rev().map(|&e| edge_row(e) as i64));
+                }
+                found.kept += 1;
+            }
+            rows.append(&found)?;
             continue;
         }
         for &u in &touched {
@@ -2056,6 +2203,7 @@ pub(crate) fn run_cheapest(
                 nodes.push(offset + at);
                 found.ends.push(offset + u);
                 found.lengths.push(i64::from(hops));
+                found.costs.push(f64::from_bits(bits));
                 if vertices {
                     found.vertices.extend(nodes.iter().rev());
                 }
@@ -2084,10 +2232,7 @@ pub(crate) fn run_cheapest(
             );
         }
         if let Some(e) = bad_cost {
-            return Err(DataFusionError::Execution(format!(
-                "in GRAPH_TABLE: ANY CHEAPEST needs every edge's COST to be a number above 0, and it is not for row {} of the edge table (counted from 0); leave such edges out with a condition, as -[e WHERE e.weight > 0 COST e.weight]->*",
-                edge_row(e)
-            )));
+            return Err(bad(e));
         }
         rows.append(&found)?;
     }
@@ -2306,6 +2451,7 @@ mod tests {
             vertices: true,
             edges: true,
             elements: true,
+            cost: false,
         };
         let all = Columns::all(Arc::new(schema(&DataType::Int64, lists)));
         let starts: ArrayRef = Arc::new(Int64Array::from(vec![
@@ -2397,6 +2543,7 @@ mod tests {
             vertices: true,
             edges: true,
             elements: true,
+            cost: false,
         };
         let all = Columns::all(Arc::new(schema(&DataType::Int64, lists)));
         // A start that is no node of the graph, and one twice over.
@@ -2473,6 +2620,7 @@ mod tests {
             vertices: true,
             edges: true,
             elements: true,
+            cost: false,
         };
         let schema = Arc::new(super::schema(&DataType::Int64, columns));
         let starts: ArrayRef = Arc::new(Int64Array::from(starts.to_vec()));
@@ -2806,6 +2954,7 @@ mod tests {
             vertices: true,
             edges: true,
             elements: true,
+            cost: false,
         };
         let schema = Arc::new(super::schema(&DataType::Int64, columns));
         let edge_row = |e: u32| u64::from(e) * 2 + 5;
@@ -2951,6 +3100,7 @@ mod tests {
             vertices: true,
             edges: true,
             elements: true,
+            cost: false,
         };
         let schema = Arc::new(super::schema(&DataType::Int64, columns));
         let pool = rayon::ThreadPoolBuilder::new()

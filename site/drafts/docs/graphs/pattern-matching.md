@@ -303,10 +303,16 @@ The bounds count edges, and a shortest path of at least one edge from a node bac
 
 ```text
 MATCH p = ANY CHEAPEST (a WHERE a.id = 1)-[e COST e.minutes]->*(b WHERE b.id = 9)
-COLUMNS (vertices(p) AS stops, sum(e.minutes) AS minutes)
+COLUMNS (vertices(p) AS stops, path_cost(p) AS minutes)
 ```
 
-The cost is any number read of the edge itself, such as `COST e.minutes + 5`, and must be above 0 for every edge the search meets; a condition leaves edges out before they are costed, as `-[e WHERE e.open COST e.minutes]->*`. The path's total is `sum(...)` over the edge in `COLUMNS`, as for any path. The edge repeats without an upper bound (`*`, or `+` for at least one edge, where a node's path to itself is its cheapest way round), in either direction or both. Among paths of one cost, the one of fewer edges is kept. This is PGQL's syntax: SQL/PGQ has none for weighted paths. The [`shortest_path` and `distances` functions](/docs/graphs/algorithms/) answer the same question outside a pattern.
+The cost is any number read of the edge itself, such as `COST e.minutes + 5`, and must be above 0 for every edge the search meets; a condition leaves edges out before they are costed, as `-[e WHERE e.open COST e.minutes]->*`. The path's total is `path_cost(p)`, a `DOUBLE`; `sum(...)` over the edge in `COLUMNS` adds up a property as for any path. The edge goes in either direction or both, and repeats with `*`, or with `+` for at least one edge, where a node's path to itself is its cheapest way round. Among paths of one cost, the one of fewer edges is kept.
+
+An upper bound limits the path's edges: `->{1,3}` keeps the cheapest path of at most three edges, which can cost more than the cheapest of any length, and reaches only the nodes that few edges reach. A lower bound above 1 needs an upper bound (`->{2,4}`), and its path can pass a node twice when going round is the cheapest way to the number of edges asked for.
+
+The edge can be of several edge tables, and join several vertex tables, as `-[e:road|rail COST e.minutes]->*`. The cost is then read of each table's own rows, and a property a table lacks is NULL there, so such a table's edges are left out by a condition or costed another way (`COST coalesce(e.minutes, e.hours * 60)`). As for any [repeated edge over several tables](#a-repeated-edge-over-several-edge-tables), its properties are not read in `COLUMNS`; `path_cost(p)`, `path_length(p)` and `vertices(p)` are.
+
+This is PGQL's syntax: SQL/PGQ has none for weighted paths. The [`shortest_path` and `distances` functions](/docs/graphs/algorithms/) answer the same question outside a pattern.
 
 ### A condition on every edge
 
@@ -457,7 +463,7 @@ FROM params, LATERAL GRAPH_TABLE (karate
 
 These are refused with a message:
 
-- of the cheapest paths, only `ANY CHEAPEST` on one repeated edge without an upper bound: not `ALL CHEAPEST` or the k cheapest, a path of several edges, or an edge over several edge tables;
+- of the cheapest paths, only `ANY CHEAPEST` on one repeated edge: not `ALL CHEAPEST` or the k cheapest, a path of several edges, a path mode, or a lower bound above 1 without an upper bound; and `path_cost(p)` of a path that is not a cheapest one;
 - a path mode together with a selector on a path of more than one edge (each alone works); `SIMPLE` or `ACYCLIC` on such a path whose nodes can be of several vertex tables, and `TRAIL` on one with an edge that can be of several edge tables; a selector on a path of more than one edge beside other paths in the `MATCH`; a condition after the pattern on a node inside one; and `element_id(p)` of one;
 - a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` outside an aggregate (use `sum(e.amount)` or `edges(p)`), and an aggregate of one in a condition;
 - for a quantified edge that can be a row of several edge tables, or whose edge table joins two vertex tables: its properties in `COLUMNS`, `edges(p)` and `element_id(p)` of its path, and `ONE ROW PER` over it (a condition in it, `path_length(p)`, `vertices(p)` and the nodes at its ends work); such an edge when a vertex table has a key of several columns;

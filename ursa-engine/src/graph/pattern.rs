@@ -2500,15 +2500,16 @@ fn lower_one(
                 ))
             }
             (true, Some(_)) => {
-                let repeats = step.quantifier.is_some_and(|q| q.min <= 1 && q.max.is_none());
+                let repeats = step.quantifier.is_some_and(|q| q.min <= 1 || q.max.is_some());
                 if !repeats {
                     return pattern_err(format!(
-                        "ANY CHEAPEST takes an edge that repeats without an upper bound, as -[{shown_edge} COST {shown_edge}.weight]->* or ->+"
+                        "ANY CHEAPEST takes an edge that repeats, as -[{shown_edge} COST {shown_edge}.weight]->*, ->+ or up to a number of edges, as ->{{1,5}}; at least {} edges needs an upper bound too, as ->{{{0},10}}",
+                        step.quantifier.map_or(1, |q| q.min)
                     ));
                 }
                 if mode != Mode::Walk {
                     return pattern_err(
-                        "ANY CHEAPEST does not take a path mode: every cost is above 0, so a cheapest path repeats nothing anyway",
+                        "ANY CHEAPEST does not take a path mode yet: with * or + a cheapest path repeats nothing anyway, as every cost is above 0",
                     );
                 }
             }
