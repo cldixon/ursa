@@ -3205,6 +3205,17 @@ impl GraphFunctions {
                     edge_filter(pattern, graph, lowered, segment, condition, scan, context)
                 })
                 .transpose()?;
+            let read = segment
+                .path
+                .as_ref()
+                .and_then(|p| used.get(p).copied())
+                .unwrap_or_default();
+            if read.cost && segment.selector != super::pattern::Selector::Cheapest {
+                let path = segment.path.as_deref().unwrap_or("p");
+                return Err(plan(format!(
+                    "in GRAPH_TABLE: path_cost({path}) is what the edges of a cheapest path cost together, as MATCH {path} = ANY CHEAPEST (a)-[e COST e.weight]->*(b); of another path, add up a property of its edges, as sum(e.weight)"
+                )));
+            }
             let node = PathSearchNode::try_new(
                 graph.name.clone(),
                 Search {
@@ -3217,13 +3228,7 @@ impl GraphFunctions {
                     edges: groups.iter().any(|g| g.segment == segment.var),
                     ..PathColumns::default()
                 }
-                .with(
-                    segment
-                        .path
-                        .as_ref()
-                        .and_then(|p| used.get(p).copied())
-                        .unwrap_or_default(),
-                ),
+                .with(read),
                 Arc::new(edges),
                 vertices,
                 Arc::new(starts),
@@ -4216,6 +4221,7 @@ fn path_functions<V: VisitMut>(
             super::path_search::VERTICES => needs.vertices = true,
             super::path_search::EDGES => needs.edges = true,
             super::path_search::ELEMENTS => needs.elements = true,
+            super::path_search::COST => needs.cost = true,
             _ => {}
         }
         *expr = ast::Expr::CompoundIdentifier(vec![
@@ -4789,6 +4795,11 @@ fn several_edge_path_functions<V: VisitMut>(
             "path_length" => length,
             "vertices" => vertices,
             "edges" => edges,
+            "path_cost" => {
+                return ControlFlow::Break(plan(format!(
+                    "in GRAPH_TABLE: path_cost({path}) is what the edges of a cheapest path cost together, and a cheapest path is one repeated edge between two nodes, as MATCH {path} = ANY CHEAPEST (a)-[e COST e.weight]->*(b)"
+                )))
+            }
             _ => {
                 return ControlFlow::Break(plan(format!(
                     "in GRAPH_TABLE: element_id({path}) of a path of several edges is not supported yet; use vertices({path}) and edges({path})"
@@ -5045,7 +5056,7 @@ impl GraphFunctions {
                     run.push(element);
                     continue;
                 }
-                let Element::Edge(spec, direction, quantifier) = element else {
+                let Element::Edge(mut spec, direction, quantifier) = element else {
                     unreachable!("a searched element is an edge")
                 };
                 let tables = tables_of(&spec);
@@ -5069,11 +5080,29 @@ impl GraphFunctions {
                             .join(", ")
                     ),
                 };
-                if spec.cost.is_some() {
-                    return Err(plan(format!(
-                        "in GRAPH_TABLE: ANY CHEAPEST over {shown} is not supported yet; give the edge the label of one edge table within one vertex table"
-                    )));
-                }
+                // Its cost is of each edge table's rows too.
+                let cost = match &spec.cost {
+                    None => None,
+                    Some(cost) => {
+                        let parsed = parse_sql_expr(cost)?;
+                        let mut other = None;
+                        let _ = ast::visit_expressions(&parsed, |e| {
+                            if let ast::Expr::CompoundIdentifier(parts) = e {
+                                let first = context.normalize_ident(parts[0].clone());
+                                if spec.var.as_deref() != Some(first.as_str()) || parts.len() != 2 {
+                                    other = Some(e.to_string());
+                                }
+                            }
+                            ControlFlow::<()>::Continue(())
+                        });
+                        if let Some(other) = other {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the COST in a repeated edge over {shown} reads {other}; it can read the edge's own properties only, as COST e.weight"
+                            )));
+                        }
+                        Some((cost.clone(), parsed))
+                    }
+                };
                 // Its condition is of each edge table's rows: it reads the
                 // edge alone, and a property a table lacks is NULL there.
                 let condition = match &spec.condition {
@@ -5101,6 +5130,10 @@ impl GraphFunctions {
                 let label = match &condition {
                     Some((text, _)) => format!("{} WHERE {text}", names.join("|")),
                     None => names.join("|"),
+                };
+                let label = match &cost {
+                    Some((text, _)) => format!("{label} COST {text}"),
+                    None => label,
                 };
                 let made_key: Vec<String> = names.iter().cloned().chain([label.clone()]).collect();
                 // The union of the tables, and of their vertex tables' keys.
@@ -5166,11 +5199,16 @@ impl GraphFunctions {
                         }
                         let mut rows: Option<LogicalPlanBuilder> = None;
                         let mut read: BTreeMap<String, bool> = BTreeMap::new();
+                        let mut cost_read: BTreeMap<String, bool> = BTreeMap::new();
                         for (edge, (source, destination)) in tables.iter().zip(&ends) {
                             let mut rows_of = scan(&*context, &edge.table)?;
-                            if let Some((_, parsed)) = &condition {
+                            let schema = rows_of.schema().clone();
+                            // What is written of the edge, of this table's
+                            // rows: a property it lacks is NULL.
+                            let mut of_table = |parsed: &ast::Expr,
+                                                read: &mut BTreeMap<String, bool>|
+                             -> Result<Expr> {
                                 let mut of_table = parsed.clone();
-                                let schema = rows_of.schema().clone();
                                 let mut failed = None;
                                 let _ = ast::visit_expressions_mut(&mut of_table, |e| {
                                     if let ast::Expr::CompoundIdentifier(parts) = e {
@@ -5192,14 +5230,29 @@ impl GraphFunctions {
                                 if let Some(error) = failed {
                                     return Err(error);
                                 }
-                                let kept = context.sql_to_expr(of_table, &schema)?;
+                                context.sql_to_expr(of_table, &schema)
+                            };
+                            if let Some((_, parsed)) = &condition {
+                                let kept = of_table(parsed, &mut read)?;
                                 rows_of = rows_of.filter(kept)?;
                             }
-                            let ends = rows_of.project(vec![
+                            let mut columns = vec![
                                 tagged(tag(source), column(&edge.table, &edge.source)).alias("src"),
                                 tagged(tag(destination), column(&edge.table, &edge.destination))
                                     .alias("dst"),
-                            ])?;
+                            ];
+                            if let Some((written, parsed)) = &cost {
+                                let cost = of_table(parsed, &mut cost_read)?;
+                                let data_type = cost.get_type(&schema)?;
+                                if !data_type.is_numeric() && !data_type.is_null() {
+                                    return Err(plan(format!(
+                                        "in GRAPH_TABLE: the COST in a repeated edge over {shown} is a number read of one edge, as COST e.weight; '{written}' is {data_type} in '{}'",
+                                        graph.spelled(&edge.name)
+                                    )));
+                                }
+                                columns.push(cast(cost, DataType::Float64).alias("cost"));
+                            }
+                            let ends = rows_of.project(columns)?;
                             rows = Some(match rows {
                                 Some(rows) => rows.union(ends.build()?)?,
                                 None => ends,
@@ -5208,6 +5261,11 @@ impl GraphFunctions {
                         if let Some((property, _)) = read.iter().find(|(_, has)| !**has) {
                             return Err(plan(format!(
                                 "in GRAPH_TABLE: the condition in a repeated edge over {shown} reads '{property}', which none of them has"
+                            )));
+                        }
+                        if let Some((property, _)) = cost_read.iter().find(|(_, has)| !**has) {
+                            return Err(plan(format!(
+                                "in GRAPH_TABLE: the COST in a repeated edge over {shown} reads '{property}', which none of them has"
                             )));
                         }
                         for (name, plan) in [(&nodes_name, nodes), (&edges_name, rows)] {
@@ -5281,6 +5339,9 @@ impl GraphFunctions {
                     unreachable!("a node follows an edge")
                 };
                 let (left_name, right_name) = (name(&mut left), name(&mut right));
+                // The union's rows have the cost in a column: the edge is
+                // named to read it.
+                let costed = cost.as_ref().map(|_| name(&mut spec));
                 // The union's node at an end: the written node's, by its
                 // conditions if they read it alone.
                 let mut end = |written: &Spec, written_name: &str| -> Result<Spec> {
@@ -5372,10 +5433,12 @@ impl GraphFunctions {
                         Element::Node(start),
                         Element::Edge(
                             Spec {
+                                cost: costed
+                                    .as_ref()
+                                    .map(|edge| format!("{}.\"cost\"", quoted(edge))),
                                 var: spec.var.clone(),
                                 labels: vec![edges_name],
                                 condition: None,
-                                cost: None,
                             },
                             direction,
                             quantifier,
@@ -5466,7 +5529,7 @@ impl GraphFunctions {
                     ast::Expr::CompoundIdentifier(parts) => {
                         if let Some((edge, tables)) = reads(&parts[0], &edges) {
                             refused = Some(format!(
-                                "edge '{edge}' is repeated over {tables}, so its properties are not read yet"
+                                "edge '{edge}' is repeated over {tables}, so its properties are not read yet; what a cheapest path costs is path_cost(p)"
                             ));
                         }
                     }
@@ -6079,6 +6142,11 @@ fn single_edge_path_functions<V: VisitMut>(
             "path_length" => format!("CAST({} AS BIGINT)", edges.len()),
             "vertices" => ids(nodes),
             "edges" => ids(edges),
+            "path_cost" => {
+                return ControlFlow::Break(plan(format!(
+                    "in GRAPH_TABLE: path_cost({path}) is what the edges of a cheapest path cost together, and a cheapest path is one repeated edge between two nodes, as MATCH {path} = ANY CHEAPEST (a)-[e COST e.weight]->*(b)"
+                )))
+            }
             _ => {
                 return ControlFlow::Break(plan(format!(
                     "in GRAPH_TABLE: element_id({path}) of a path of several edges is not supported yet; use vertices({path}) and edges({path})"

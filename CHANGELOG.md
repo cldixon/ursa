@@ -25,8 +25,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   syntax is PGQL's, as SQL/PGQ has none for it; before, `CHEAPEST` was a
   syntax error and the `shortest_path` and `distances` functions were the
   only way. It closes the last gap recorded against the LDBC reads (IC14 v2,
-  BI15, BI19, BI20). Not yet: `ALL CHEAPEST` and the k cheapest, an upper
-  bound, a path of several edges, and an edge over several edge tables.
+  BI15, BI19, BI20). Not yet: `ALL CHEAPEST` and the k cheapest, and a path
+  of several edges.
+- **A cheapest path of at most so many edges, over several edge tables, and
+  `path_cost(p)`.** `ANY CHEAPEST (a)-[e COST e.weight]->{1,3}(b)` keeps the
+  cheapest path of at most three edges; a lower bound above 1 takes an upper
+  bound with it. The edge can be of several edge tables and join several
+  vertex tables, as `-[e:road|rail COST e.minutes]->*`: the cost is read of
+  each table's rows, and a property a table lacks is NULL there. The new
+  path function `path_cost(p)` gives what a cheapest path's edges cost
+  together, as a `DOUBLE`. All three were refused with a message before.
 
 ## [0.19.0] — 2026-12-31
 
